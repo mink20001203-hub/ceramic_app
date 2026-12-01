@@ -4,12 +4,12 @@ import '../data/firestore_paths.dart';
 import '../models/product.dart';
 
 abstract class ProductRepository {
-  Future<List<Product>> fetchProducts();
+  Future<List<Product>> fetchProducts({bool requireFresh = false});
 }
 
 class LocalProductRepository implements ProductRepository {
   @override
-  Future<List<Product>> fetchProducts() async {
+  Future<List<Product>> fetchProducts({bool requireFresh = false}) async {
     final base = List<Product>.from(dummyProducts);
     if (base.isEmpty) return [];
 
@@ -49,8 +49,9 @@ class FirestoreProductRepository implements ProductRepository {
   FirestoreProductRepository(this._db);
 
   @override
-  Future<List<Product>> fetchProducts() async {
-    final snapshot = await _db.collection(FirestorePaths.products).get();
+  Future<List<Product>> fetchProducts({bool requireFresh = false}) async {
+    final snapshot = await _db.collection(FirestorePaths.products)
+        .get(GetOptions(source: requireFresh ? Source.server : Source.serverAndCache));
     return snapshot.docs.map(_fromDoc).toList();
   }
 

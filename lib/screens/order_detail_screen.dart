@@ -2,14 +2,51 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
+import '../data/commerce_api.dart';
 import '../models/user_data_manager.dart';
+import 'order_refresh_button.dart';
 import '../theme/app_tokens.dart';
 import '../widgets/oud_components.dart';
 
-class OrderDetailScreen extends StatelessWidget {
+class OrderDetailScreen extends StatefulWidget {
   final String orderId;
 
   const OrderDetailScreen({super.key, required this.orderId});
+
+  @override
+  State<OrderDetailScreen> createState() => _OrderDetailScreenState();
+}
+
+class _OrderDetailScreenState extends State<OrderDetailScreen> {
+  bool _reordering = false;
+
+  Future<void> _reorder(UserDataManager manager, Order order) async {
+    setState(() => _reordering = true);
+    var message = '상품을 장바구니에 담지 못했습니다.';
+    var added = 0;
+    try {
+      final result = await manager.addOrderToCart(order);
+      added = result.added;
+      message = added == 0
+          ? '판매 종료, 품절 또는 옵션 변경으로 담을 수 있는 상품이 없습니다.'
+          : result.skipped > 0
+              ? '$added개를 담았습니다. 재고가 부족하거나 구매할 수 없는 상품 ${result.skipped}개는 제외했습니다.'
+              : '$added개를 장바구니에 담았습니다.';
+    } on CommerceException catch (error) {
+      message = error.message;
+    } finally {
+      if (mounted) setState(() => _reordering = false);
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(message),
+      action: added > 0 ? SnackBarAction(label: '장바구니 보기', onPressed: () {
+        if (!mounted) return;
+        manager.setTabIndex(2);
+        Navigator.of(context).popUntil((route) => route.isFirst);
+      }) : null,
+    ));
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -17,8 +54,13 @@ class OrderDetailScreen extends StatelessWidget {
 
     return Consumer<UserDataManager>(
       builder: (context, manager, _) {
-        final order = manager.orders.firstWhere((o) => o.id == orderId);
-        final canManageOrder = manager.isLoggedIn && manager.isSeller;
+        final order = manager.orders.where((o) => o.id == widget.orderId).firstOrNull;
+        if (order == null) {
+          return Scaffold(
+            appBar: AppBar(title: const Text('주문 상세'), actions: const [OrderRefreshButton()]),
+            body: const Center(child: Text('주문을 찾을 수 없습니다.')),
+          );
+        }
         final canBuyerRequestCancel =
             manager.isLoggedIn && !manager.isSeller && manager.canRequestCancellation(order);
 
@@ -26,6 +68,7 @@ class OrderDetailScreen extends StatelessWidget {
           appBar: AppBar(
             title: const Text('주문 상세'),
             centerTitle: true,
+            actions: const [OrderRefreshButton()],
           ),
           body: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
@@ -47,6 +90,8 @@ class OrderDetailScreen extends StatelessWidget {
                       ),
                       const SizedBox(height: 10),
                       _statusPill(order.status),
+                      if (manager.isLegacyOrder(order))
+                        const Text('이전 주문 기록입니다. 상태를 변경할 수 없습니다.'),
                     ],
                   ),
                 ),
@@ -74,31 +119,21 @@ class OrderDetailScreen extends StatelessWidget {
                         ),
                       const SizedBox(height: 8),
                       const Text(
-                        '참고: 상태 로그는 주문 처리 이력 기준이며, 실제 결제 취소 반영은 결제사 영업일 기준으로 지연될 수 있습니다.',
+                        '데모 주문 상태입니다. 실제 결제나 환불은 진행되지 않습니다.',
                         style: TextStyle(fontSize: 12, color: OudColors.mutedText, height: 1.35),
                       ),
                     ],
                   ),
                 ),
                 const SizedBox(height: 10),
-                if (canManageOrder && order.status != '배송완료')
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: SizedBox(
-                      width: double.infinity,
-                      child: OutlinedButton(
-                        onPressed: () => manager.advanceOrderStatus(order.id, actor: '판매자'),
-                        child: const Text('다음 상태로 변경(판매자)'),
-                      ),
-                    ),
-                  ),
                 if (canBuyerRequestCancel)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 8),
                     child: SizedBox(
                       width: double.infinity,
                       child: OutlinedButton(
-                        onPressed: () => _showCancelRequestDialog(context, manager, order.id),
+                        onPressed: manager.isProcessingOrder(order.id) ? null :
+                            () => _showCancelRequestDialog(context, manager, order),
                         child: const Text('취소 요청'),
                       ),
                     ),
@@ -213,36 +248,9 @@ class OrderDetailScreen extends StatelessWidget {
                   width: double.infinity,
                   child: ElevatedButton(
                     style: ElevatedButton.styleFrom(minimumSize: const Size.fromHeight(52)),
-                    onPressed: () {
-                      int added = 0;
-                      int skipped = 0;
-                      for (final item in order.items) {
-                        if (item.product.stock == 0) {
-                          skipped += item.quantity;
-                          continue;
-                        }
-                        final addQty = item.quantity > item.product.stock ? item.product.stock : item.quantity;
-                        for (int i = 0; i < addQty; i++) {
-                          manager.addToCart(item.product, selectedOption: item.option);
-                        }
-                        added += addQty;
-                        if (addQty < item.quantity) {
-                          skipped += item.quantity - addQty;
-                        }
-                      }
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            added == 0
-                                ? '품절로 장바구니에 담을 수 없습니다.'
-                                : skipped > 0
-                                    ? '재고 부족으로 일부만 담았습니다.'
-                                    : '장바구니에 담았습니다.',
-                          ),
-                        ),
-                      );
-                    },
-                    child: const Text('재주문(장바구니 담기)'),
+                    onPressed: _reordering || !manager.isLoggedIn || manager.isSeller
+                        ? null : () => _reorder(manager, order),
+                    child: Text(_reordering ? '상품 확인 중...' : '재주문(장바구니 담기)'),
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -282,7 +290,7 @@ class OrderDetailScreen extends StatelessWidget {
       message = '취소요청이 접수되었습니다. 판매자 확인 후 취소완료로 변경됩니다.';
       tone = const Color(0xFF8A4A3A);
     } else if (status == '취소완료') {
-      message = '취소가 완료된 주문입니다. 환불 처리 상태는 결제수단별 영업일 기준으로 반영됩니다.';
+      message = '데모 주문 취소가 완료되었습니다. 실제 결제나 환불은 발생하지 않습니다.';
       tone = const Color(0xFF8A4A3A);
     } else {
       message = '주문 상태를 확인할 수 있습니다. 상태 로그를 기준으로 처리 진행 상황을 확인해 주세요.';
@@ -315,15 +323,16 @@ class OrderDetailScreen extends StatelessWidget {
   Future<void> _showCancelRequestDialog(
     BuildContext context,
     UserDataManager manager,
-    String orderId,
+    Order order,
   ) async {
-    final reasonController = TextEditingController();
+    var reason = '';
     final requested = await showDialog<bool>(
           context: context,
           builder: (_) => AlertDialog(
             title: const Text('주문 취소 요청'),
             content: TextField(
-              controller: reasonController,
+              onChanged: (value) => reason = value,
+              maxLength: 500,
               maxLines: 3,
               decoration: const InputDecoration(
                 hintText: '취소 사유를 입력해 주세요 (선택)',
@@ -343,18 +352,12 @@ class OrderDetailScreen extends StatelessWidget {
         ) ??
         false;
 
-    if (!requested) {
-      reasonController.dispose();
-      return;
-    }
-
-    final reason = reasonController.text;
-    reasonController.dispose();
+    if (!requested || !context.mounted) return;
     var message = '취소요청이 접수되었습니다. 판매자 확인 후 처리됩니다.';
     try {
-      await manager.requestOrderCancellation(orderId, reason: reason);
-    } catch (_) {
-      message = '취소 요청을 저장하지 못했습니다. 주문 상태를 확인 후 다시 시도해 주세요.';
+      await manager.changeOrder(order, 'requestCancel', reason: reason);
+    } on CommerceException catch (error) {
+      message = error.message;
     }
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(

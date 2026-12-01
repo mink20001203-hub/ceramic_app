@@ -10,7 +10,6 @@ import 'login_screen.dart';
 import 'mileage_history_screen.dart';
 import 'policy_screen.dart';
 import 'profile_edit_screen.dart';
-import 'review_manage_screen.dart';
 import 'seller_demo_screen.dart';
 import 'support_center_screen.dart';
 import 'user_order_list_screen.dart';
@@ -47,7 +46,7 @@ class MyPageScreen extends StatelessWidget {
               ),
               const SizedBox(height: 6),
               const Text(
-                '주문 내역, 쿠폰, 리뷰, 프로필 관리 기능을 사용할 수 있습니다.',
+                '주문 내역, 쿠폰, 프로필 관리 기능을 사용할 수 있습니다.',
                 style: TextStyle(color: OudColors.mutedText),
                 textAlign: TextAlign.center,
               ),
@@ -201,15 +200,6 @@ class MyPageScreen extends StatelessWidget {
           onTap: () => Navigator.push(
             context,
             MaterialPageRoute(builder: (_) => const MileageHistoryScreen()),
-          ),
-        ),
-        OudMenuTile(
-          icon: Icons.rate_review_outlined,
-          iconBg: const Color(0xFFF6DDDA),
-          title: '내가 쓴 리뷰',
-          onTap: () => Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => const ReviewManageScreen()),
           ),
         ),
         OudMenuTile(

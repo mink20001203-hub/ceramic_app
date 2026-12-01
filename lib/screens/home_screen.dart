@@ -92,7 +92,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 maxWidth: contentMaxWidth,
                 horizontal: horizontal,
                 top: 8,
-                child: _purchasePointSection(manager, filtered),
+                  child: _purchasePointSection(filtered),
               ),
             ),
             SliverToBoxAdapter(
@@ -232,7 +232,7 @@ class _HomeScreenState extends State<HomeScreen> {
           const Text('지속 가능한 핸드메이드 도자기', style: OudTypography.headingMd),
           const SizedBox(height: 8),
           const Text(
-            '작가별 스토리와 실사용 후기를 함께 보고, 오늘 바로 쓸 수 있는 그릇을 선택하세요.',
+            '머그, 접시, 화병 등 일상에서 쓰는 도자기 컬렉션입니다.',
             style: TextStyle(height: 1.45, color: OudColors.text),
           ),
           const SizedBox(height: 12),
@@ -240,9 +240,8 @@ class _HomeScreenState extends State<HomeScreen> {
             spacing: 8,
             runSpacing: 8,
             children: [
-              OudTag(label: '당일 발송 상품 운영'),
-              OudTag(label: '파손 재배송 보장'),
-              OudTag(label: '작가 검수 완료'),
+              OudTag(label: '도자기 상품'),
+              OudTag(label: '데모 스토어'),
             ],
           ),
           const SizedBox(height: 12),
@@ -255,7 +254,6 @@ class _HomeScreenState extends State<HomeScreen> {
                   children: [
                     SizedBox(width: (constraints.maxWidth - 8) / 2, child: _heroStat('노출 상품', '$filteredCount')),
                     SizedBox(width: (constraints.maxWidth - 8) / 2, child: _heroStat('전체 상품', '${manager.products.length}')),
-                    SizedBox(width: constraints.maxWidth, child: _heroStat('리뷰', '${manager.reviewCount}')),
                   ],
                 );
               }
@@ -264,8 +262,6 @@ class _HomeScreenState extends State<HomeScreen> {
                   Expanded(child: _heroStat('노출 상품', '$filteredCount')),
                   const SizedBox(width: 8),
                   Expanded(child: _heroStat('전체 상품', '${manager.products.length}')),
-                  const SizedBox(width: 8),
-                  Expanded(child: _heroStat('리뷰', '${manager.reviewCount}')),
                 ],
               );
             },
@@ -346,18 +342,18 @@ class _HomeScreenState extends State<HomeScreen> {
     final cards = <Widget>[
       const _PitchCard(
         icon: Icons.verified_user_outlined,
-        title: '품질 기준',
-        subtitle: '작가 검수 + 출고 전 2차 확인',
+        title: '상품 옵션',
+        subtitle: '상품별 색상과 규격',
       ),
       const _PitchCard(
         icon: Icons.local_shipping_outlined,
-        title: '배송 신뢰',
-        subtitle: '파손 시 즉시 재출고 지원',
+        title: '배송 상태',
+        subtitle: '데모 주문의 배송 단계',
       ),
       const _PitchCard(
-        icon: Icons.chat_bubble_outline,
-        title: '실사용 리뷰',
-        subtitle: '실제 사용 맥락 중심 후기',
+        icon: Icons.favorite_border,
+        title: '찜한 상품',
+        subtitle: '다시 찾고 싶은 도자기',
       ),
     ];
 
@@ -384,7 +380,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _purchasePointSection(UserDataManager manager, List<Product> filtered) {
+  Widget _purchasePointSection(List<Product> filtered) {
     final inStock = filtered.where((p) => p.stock > 0).length;
     final saleCount = filtered.where((p) => p.isSale).length;
     final newCount = filtered.where((p) => p.isNew).length;
@@ -406,13 +402,7 @@ class _HomeScreenState extends State<HomeScreen> {
               _pointPill('즉시 구매 가능 $inStock개'),
               _pointPill('할인 적용 $saleCount개'),
               _pointPill('신상 라인업 $newCount개'),
-              _pointPill('누적 리뷰 ${manager.reviewCount}건'),
             ],
-          ),
-          const SizedBox(height: 10),
-          const Text(
-            '추천 기준: 재구매 비중, 출고 안정성, 최근 리뷰를 반영해 상단 노출 순서를 구성합니다.',
-            style: TextStyle(fontSize: 12.5, height: 1.35, color: OudColors.mutedText),
           ),
         ],
       ),

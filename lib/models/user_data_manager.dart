@@ -2,21 +2,19 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'dart:convert';
+import '../data/commerce_api.dart';
 import '../data/firestore_paths.dart';
+import 'cart_store.dart';
 import 'product.dart';
 import '../repositories/product_repository.dart';
+
+export 'cart_store.dart' show CartItem;
 
 // 사용자 화면 상태를 앱 전역에서 관리하는 클래스
 // 필요한 데이터만 들고 있어 화면이 복잡해지지 않도록 중앙 관리한다.
 
 enum UserRole { user, seller, admin }
-
-class CartItem {
-  final Product product;
-  final String? option;
-  int quantity;
-  CartItem({required this.product, this.option, this.quantity = 1});
-}
 
 class Review {
   final String productId;
@@ -236,24 +234,6 @@ class SupportFaqEntry {
 class UserDataManager with ChangeNotifier {
   static const String _defaultSellerId = 'seller_demo';
 
-  static List<Address> _defaultAddresses() => [
-        Address(
-          id: 'addr1',
-          label: '집',
-          recipient: '손님',
-          addressLine: '서울시 강남구 테헤란로 123',
-          phone: '010-1234-5678',
-          requestNote: '문 앞에 놓아주세요',
-        ),
-        Address(
-          id: 'addr2',
-          label: '회사',
-          recipient: '손님',
-          addressLine: '서울시 서초구 서초대로 45',
-          phone: '010-9876-5432',
-          requestNote: '경비실에 맡겨주세요',
-        ),
-      ];
 
   static List<PaymentMethod> _defaultPaymentMethods() => [
         PaymentMethod(id: 'pm1', label: '신용카드', type: 'CARD'),
@@ -300,9 +280,9 @@ class UserDataManager with ChangeNotifier {
   bool get productsLoading => _productsLoading;
   bool get remoteProductsEnabled => _remoteProductsEnabled;
 
-  final List<Address> _addresses = _defaultAddresses();
+  final List<Address> _addresses = [];
   final List<PaymentMethod> _paymentMethods = _defaultPaymentMethods();
-  final List<Coupon> _coupons = [
+  static List<Coupon> _defaultCoupons() => [
     Coupon(
         id: 'c1',
         title: '웰컴 5,000원',
@@ -316,6 +296,7 @@ class UserDataManager with ChangeNotifier {
         minOrderAmount: 70000,
         allowedProductIds: ['p9', 'p10']),
   ];
+  final List<Coupon> _coupons = _defaultCoupons();
   String _selectedAddressId = '';
   String _selectedPaymentId = '';
   String? _selectedCouponId;
@@ -383,16 +364,11 @@ class UserDataManager with ChangeNotifier {
     }
     reloadProducts();
     _wishlistReady = _restoreWishlist();
+    _restoreCart(null);
     _restoreSession();
     _loadPublicContent();
   }
 
-  UserRole _roleFromEmail(String email) {
-    final normalized = email.toLowerCase();
-    if (normalized == 'admin@ceramic.com') return UserRole.admin;
-    if (normalized == 'seller@ceramic.com') return UserRole.seller;
-    return UserRole.user;
-  }
 
   String _roleToString(UserRole role) {
     switch (role) {
@@ -416,48 +392,27 @@ class UserDataManager with ChangeNotifier {
     }
   }
 
-  Future<void> _persistOrder(Order order, {bool requireBackend = false}) async {
-    if (!_firebaseReady || _db == null || _userId == null) {
-      if (requireBackend) throw StateError('Order backend unavailable');
-      return;
-    }
-    try {
-      final payload = _orderToMap(order);
-      payload['buyerId'] = order.buyerId ?? _userId;
-      payload['sellerId'] = order.sellerId ?? _defaultSellerId;
-      payload['updatedAt'] = FieldValue.serverTimestamp();
-      await _db!
-          .collection(FirestorePaths.orders)
-          .doc(order.id)
-          .set(payload, SetOptions(merge: true));
-      _backendError = null;
-    } on FirebaseException catch (e) {
-      _backendError = e.code;
-      if (requireBackend) rethrow;
-    } catch (_) {
-      _backendError = 'unknown';
-      if (requireBackend) rethrow;
-    }
-  }
-
   Future<void> _loadOrdersFromCollection() async {
     if (!_firebaseReady || _db == null || _userId == null) return;
 
+    final uid = _userId;
+    const source = GetOptions(source: Source.server);
     QuerySnapshot<Map<String, dynamic>> snapshot;
     if (_role == UserRole.user) {
       snapshot = await _db!
           .collection(FirestorePaths.orders)
           .where('buyerId', isEqualTo: _userId)
-          .get();
+          .get(source);
     } else if (_role == UserRole.seller) {
       snapshot = await _db!
           .collection(FirestorePaths.orders)
           .where('sellerId', isEqualTo: _userId)
-          .get();
+          .get(source);
     } else {
-      snapshot = await _db!.collection(FirestorePaths.orders).get();
+      snapshot = await _db!.collection(FirestorePaths.orders).get(source);
     }
 
+    if (_userId != uid) return;
     final loaded = snapshot.docs.map((doc) {
       final data = doc.data();
       data['id'] ??= doc.id;
@@ -494,50 +449,6 @@ class UserDataManager with ChangeNotifier {
     return currentSellerScopeIds().contains(sellerId);
   }
 
-  String _resolveOrderSellerId(List<OrderItem> items) {
-    for (final item in items) {
-      final sellerId = item.product.sellerId;
-      if (sellerId != null && sellerId.trim().isNotEmpty) {
-        return sellerId;
-      }
-    }
-    return _defaultSellerId;
-  }
-
-  Future<void> _migrateLegacyOrders(List<Order> legacyOrders) async {
-    if (!_firebaseReady || _db == null || _userId == null) return;
-    for (final order in legacyOrders) {
-      final migrated = Order(
-        id: order.id,
-        items: order.items,
-        totalAmount: order.totalAmount,
-        discountAmount: order.discountAmount,
-        mileageUsed: order.mileageUsed,
-        couponTitle: order.couponTitle,
-        addressSummary: order.addressSummary,
-        paymentMethodLabel: order.paymentMethodLabel,
-        paymentStatus: order.paymentStatus,
-        agreementAccepted: order.agreementAccepted,
-        buyerId: order.buyerId ?? _userId,
-        sellerId: order.sellerId ?? _defaultSellerId,
-        date: order.date,
-        status: order.status,
-        trackingNumber: order.trackingNumber,
-        shippingMemo: order.shippingMemo,
-        shippedAt: order.shippedAt,
-        cancelReason: order.cancelReason,
-        canceledAt: order.canceledAt,
-        statusLogs: order.statusLogs,
-      );
-      await _persistOrder(migrated);
-    }
-
-    await _db!.collection(FirestorePaths.users).doc(_userId).set(
-      {'orders': FieldValue.delete()},
-      SetOptions(merge: true),
-    );
-  }
-
   Future<void> _restoreSession() async {
     if (!_firebaseReady || _auth == null) return;
     final prefs = await SharedPreferences.getInstance();
@@ -552,7 +463,8 @@ class UserDataManager with ChangeNotifier {
     _userId = user.uid;
     final email = user.email ?? '';
     _userEmail = email;
-    _role = _roleFromEmail(email);
+    _role = UserRole.user;
+    await _restoreCart(user.uid);
     await _loadFromBackend();
     notifyListeners();
   }
@@ -564,15 +476,18 @@ class UserDataManager with ChangeNotifier {
     return LocalProductRepository();
   }
 
-  Future<void> reloadProducts() async {
+  Future<void> reloadProducts({bool requireFresh = false}) async {
     _productsLoading = true;
     notifyListeners();
     try {
-      final items = await _productRepository().fetchProducts();
+      final items = await _productRepository().fetchProducts(requireFresh: requireFresh);
       _products
         ..clear()
         ..addAll(items);
     } catch (_) {
+      if (requireFresh) {
+        throw const CommerceException('현재 상품 정보를 불러오지 못했습니다. 다시 시도해 주세요.');
+      }
       if (_products.isEmpty) {
         _products.addAll(dummyProducts);
       }
@@ -674,37 +589,45 @@ class UserDataManager with ChangeNotifier {
       sellerId: product.sellerId ?? _userId ?? _defaultSellerId,
     );
 
-    _products[index] = updated;
-    notifyListeners();
-
     if (_remoteProductsEnabled && _firebaseReady && _db != null) {
-      await _db!.collection(FirestorePaths.products).doc(product.id).set({
-        'title': title,
-        'subTitle': subTitle,
-        'price': price,
-        'image': image,
-        'category': category,
-        'stock': stock,
-        'isNew': isNew ?? product.isNew,
-        'isSale': isSale ?? product.isSale,
-        'salePrice': salePrice,
-        'options': options ?? product.options,
-        'sellerId': product.sellerId ?? _userId ?? _defaultSellerId,
-        'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
+      final ref = _db!.collection(FirestorePaths.products).doc(product.id);
+      await _db!.runTransaction((tx) async {
+        final current = await tx.get(ref);
+        if (!current.exists || (stock != product.stock && current.get('stock') != product.stock)) {
+          throw const CommerceException('판매 중 재고가 변경되었습니다. 상품 목록을 새로고침해 주세요.');
+        }
+        tx.update(ref, {
+          'title': title,
+          'subTitle': subTitle,
+          'price': price,
+          'image': image,
+          'category': category,
+          if (stock != product.stock) 'stock': stock,
+          'isNew': isNew ?? product.isNew,
+          'isSale': isSale ?? product.isSale,
+          'salePrice': salePrice,
+          'options': options ?? product.options,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      });
+      await reloadProducts();
+    } else {
+      _products[index] = updated;
+      notifyListeners();
     }
   }
 
   Future<void> deleteProductBySeller(Product product) async {
+    if (_remoteProductsEnabled && _firebaseReady && _db != null) {
+      await _db!.collection(FirestorePaths.products).doc(product.id).delete();
+    }
     _products.removeWhere((p) => p.id == product.id);
     await _wishlistReady;
     if (_wishlistIds.remove(product.id)) await _saveWishlist();
     _cartWithQuantity.removeWhere((item) => item.product.id == product.id);
+    _saveCart(userId);
     notifyListeners();
 
-    if (_remoteProductsEnabled && _firebaseReady && _db != null) {
-      await _db!.collection(FirestorePaths.products).doc(product.id).delete();
-    }
   }
 
   List<Address> get addresses => _addresses;
@@ -802,20 +725,7 @@ class UserDataManager with ChangeNotifier {
     notifyListeners();
   }
 
-  void useCoupon(String? id) {
-    if (id == null) return;
-    for (final coupon in _coupons) {
-      if (coupon.id == id) {
-        coupon.isUsed = true;
-        _upsertCoupon(coupon);
-        break;
-      }
-    }
-    _persist();
-    notifyListeners();
-  }
-
-  String redeemCouponCode(String code) {
+  Future<String> redeemCouponCode(String code) async {
     final normalized = code.trim().toUpperCase();
     if (normalized.isEmpty) return '쿠폰 코드를 입력해 주세요.';
 
@@ -824,31 +734,29 @@ class UserDataManager with ChangeNotifier {
     }
 
     if (normalized == 'WELCOME10') {
-      _coupons.add(
+      final coupon =
         Coupon(
           id: 'WELCOME10',
           title: '웰컴 10,000원',
           discountAmount: 10000,
           minOrderAmount: 50000,
-        ),
-      );
-      _upsertCoupon(_coupons.last);
-      _persist();
+        );
+      await _upsertCoupon(coupon);
+      _coupons.add(coupon);
       notifyListeners();
       return '웰컴 쿠폰이 등록되었습니다.';
     }
 
     if (normalized == 'SHIPFREE') {
-      _coupons.add(
+      final coupon =
         Coupon(
           id: 'SHIPFREE',
           title: '무료배송 쿠폰',
           discountAmount: 3000,
           minOrderAmount: 30000,
-        ),
-      );
-      _upsertCoupon(_coupons.last);
-      _persist();
+        );
+      await _upsertCoupon(coupon);
+      _coupons.add(coupon);
       notifyListeners();
       return '무료배송 쿠폰이 등록되었습니다.';
     }
@@ -880,10 +788,10 @@ class UserDataManager with ChangeNotifier {
     notifyListeners();
   }
 
-  void addAddress(Address address) {
+  Future<void> addAddress(Address address) async {
+    await _upsertAddress(address);
     _addresses.add(address);
     _selectedAddressId = address.id;
-    _upsertAddress(address);
     _persist();
     notifyListeners();
   }
@@ -938,13 +846,7 @@ class UserDataManager with ChangeNotifier {
     required String name,
   }) async {
     if (!_firebaseReady) {
-      _isLoggedIn = true;
-      _userId = email;
-      _userName = name;
-      _userEmail = email;
-      _role = _roleFromEmail(email);
-      notifyListeners();
-      return;
+      throw FirebaseAuthException(code: 'network-request-failed', message: '인증 서버에 연결되지 않았습니다.');
     }
 
     final cred = await _auth!.createUserWithEmailAndPassword(
@@ -956,9 +858,11 @@ class UserDataManager with ChangeNotifier {
     _userId = cred.user?.uid;
     _userName = name;
     _userEmail = email;
-    _role = _roleFromEmail(email);
+    _role = UserRole.user;
     try {
-      await _persist();
+      await _restoreCart(_userId);
+      await _persist(creating: true);
+      await _loadFromBackend();
     } catch (_) {
       // 네트워크/Firestore 오류가 있어도 로그인/회원가입 자체는 유지한다.
     }
@@ -967,12 +871,7 @@ class UserDataManager with ChangeNotifier {
 
   Future<void> login({required String email, required String password}) async {
     if (!_firebaseReady) {
-      _isLoggedIn = true;
-      _userId = email;
-      _userEmail = email;
-      _role = _roleFromEmail(email);
-      notifyListeners();
-      return;
+      throw FirebaseAuthException(code: 'network-request-failed', message: '인증 서버에 연결되지 않았습니다.');
     }
 
     await _auth!.signInWithEmailAndPassword(email: email, password: password);
@@ -980,10 +879,10 @@ class UserDataManager with ChangeNotifier {
     _isLoggedIn = true;
     _userId = _auth!.currentUser?.uid;
     _userEmail = email;
-    _role = _roleFromEmail(email);
+    _role = UserRole.user;
     try {
+      await _restoreCart(_userId);
       await _loadFromBackend();
-      await _persist();
     } catch (_) {
       // Firestore 오프라인 등으로 실패해도 로그인은 성공 처리
     }
@@ -1000,9 +899,26 @@ class UserDataManager with ChangeNotifier {
     _profilePhone = '';
     _profileImageUrl = '';
     _readNotificationIds.clear();
+    _addresses.clear();
+    _paymentMethods
+      ..clear()
+      ..addAll(_defaultPaymentMethods());
+    _coupons
+      ..clear()
+      ..addAll(_defaultCoupons());
+    _orders.clear();
+    _legacyOrders.clear();
+    _reviews.clear();
+    _mileageLogs.clear();
+    _mileage = 1500;
+    _reviewCount = 0;
+    _selectedAddressId = '';
+    _selectedPaymentId = '';
+    _selectedCouponId = null;
     if (_firebaseReady) {
       _auth?.signOut();
     }
+    _restoreCart(null);
     notifyListeners();
   }
 
@@ -1036,7 +952,14 @@ class UserDataManager with ChangeNotifier {
   }
 
   final List<Order> _orders = [];
-  List<Order> get orders => _orders;
+  final List<Order> _legacyOrders = [];
+  List<Order> get orders {
+    final liveIds = _orders.map((order) => order.id).toSet();
+    return [..._orders, ..._legacyOrders.where((order) => !liveIds.contains(order.id))];
+  }
+
+  bool isLegacyOrder(Order order) => _legacyOrders.any((saved) => saved.id == order.id) &&
+      !_orders.any((saved) => saved.id == order.id);
 
   List<Product> get purchasedProducts {
     final Map<String, Product> map = {};
@@ -1088,87 +1011,113 @@ class UserDataManager with ChangeNotifier {
 
   bool isFavorite(Product product) => _wishlistIds.contains(product.id);
 
-  final List<CartItem> _cartWithQuantity = [];
-  List<CartItem> get items => _cartWithQuantity;
+  final _cart = CartStore();
+  List<CartItem> get _cartWithQuantity => _cart.lines(userId);
+  List<CartItem> get items {
+    final catalog = {for (final product in _products) product.id: product};
+    return [
+      for (final line in _cartWithQuantity)
+        CartItem(product: catalog[line.product.id] ?? line.product, option: line.option,
+            quantity: line.quantity, lineId: line.lineId),
+    ];
+  }
 
-  void addToCart(Product product, {String? selectedOption}) {
-    if (product.stock == 0) return;
-    for (var item in _cartWithQuantity) {
-      if (item.product.id == product.id &&
-          item.option == (selectedOption ?? item.option)) {
-        if (item.quantity >= product.stock) return;
-        item.quantity++;
-        _persist();
-        notifyListeners();
-        return;
+  Future<void> _restoreCart(String? uid) async {
+    await _cart.restore(uid);
+    if (userId == uid) notifyListeners();
+  }
+
+  Future<void> _saveCart(String? uid) async {
+    try {
+      await _cart.save(uid);
+    } catch (error) {
+      debugPrint('Could not save local cart: $error');
+    }
+  }
+
+  Future<void> transferGuestCart(Set<String>? productIds) async {
+    final uid = userId;
+    if (uid == null || isSeller) return;
+    await _cart.restore(null);
+    await _cart.restore(uid);
+    if (userId != uid) return;
+    final catalog = {for (final product in _products) product.id: product};
+    final guest = _cart.lines(null);
+    for (var index = guest.length - 1; index >= 0; index--) {
+      final line = guest[index];
+      if (productIds != null && !productIds.contains(line.product.id)) continue;
+      final product = catalog[line.product.id];
+      if (product == null) continue;
+      final moved = _cart.add(uid, product, line.option, line.quantity);
+      if (moved == line.quantity) {
+        guest.removeAt(index);
+      } else if (moved > 0) {
+        guest[index] = line.withQuantity(line.quantity - moved);
       }
     }
-    _cartWithQuantity.add(
-        CartItem(product: product, option: selectedOption, quantity: 1));
-    _persist();
     notifyListeners();
+    await Future.wait([_saveCart(uid), _saveCart(null)]);
   }
 
-  void addToCartMultiple(Product product, int quantity,
-      {String? selectedOption}) {
-    if (quantity <= 0) return;
-    for (int i = 0; i < quantity; i++) {
-      addToCart(product, selectedOption: selectedOption);
+  Future<({int added, int skipped})> addOrderToCart(Order order) async {
+    final uid = userId;
+    await _cart.restore(uid);
+    await reloadProducts(requireFresh: true);
+    if (userId != uid) throw const CommerceException('계정이 변경되었습니다.');
+    final catalog = {for (final product in _products) product.id: product};
+    var added = 0;
+    var skipped = 0;
+    for (final line in order.items) {
+      final product = catalog[line.product.id];
+      final count = product == null ? 0 : _cart.add(uid, product, line.option, line.quantity);
+      added += count;
+      skipped += line.quantity - count;
     }
+    if (added > 0) {
+      notifyListeners();
+      await _saveCart(uid);
+    }
+    return (added: added, skipped: skipped);
   }
 
-  void removeFromCart(Product product, {String? option}) {
-    _cartWithQuantity.removeWhere(
-        (item) => item.product.id == product.id && item.option == option);
-    _persist();
-    notifyListeners();
+  void addToCart(Product product, {String? selectedOption}) =>
+      addToCartMultiple(product, 1, selectedOption: selectedOption);
+
+  void addToCartMultiple(Product product, int quantity, {String? selectedOption}) {
+    final uid = userId;
+    if (_cart.add(uid, product, selectedOption, quantity) > 0) {
+      _saveCart(uid);
+      notifyListeners();
+    }
   }
 
   void incrementQuantity(String productId, String? option) {
-    for (var item in _cartWithQuantity) {
-      if (item.product.id == productId && item.option == option) {
-        if (item.quantity >= item.product.stock) return;
-        item.quantity++;
-        _persist();
-        notifyListeners();
-        return;
-      }
-    }
+    final current = items.where((line) => line.product.id == productId && line.option == option).firstOrNull;
+    if (current != null) addToCart(current.product, selectedOption: option);
   }
 
   void decrementQuantity(String productId, String? option) {
-    for (var item in _cartWithQuantity) {
-      if (item.product.id == productId &&
-          item.option == option &&
-          item.quantity > 1) {
-        item.quantity--;
-        _persist();
-        notifyListeners();
-        return;
-      }
-    }
+    final cart = _cartWithQuantity;
+    final index = cart.indexWhere((item) => item.product.id == productId && item.option == option && item.quantity > 1);
+    if (index < 0) return;
+    cart[index] = cart[index].withQuantity(cart[index].quantity - 1);
+    _saveCart(userId);
+    notifyListeners();
   }
 
   void removeSingleItem(String productId, String? option) {
-    _cartWithQuantity
-        .removeWhere((item) => item.product.id == productId && item.option == option);
-    _persist();
+    _cartWithQuantity.removeWhere((item) => item.product.id == productId && item.option == option);
+    _saveCart(userId);
     notifyListeners();
   }
 
   void clearCart() {
     _cartWithQuantity.clear();
-    _persist();
+    _saveCart(userId);
     notifyListeners();
   }
 
-  int get totalAmount {
-    int total = 0;
-    for (var item in _cartWithQuantity) {
-      total += _getEffectivePrice(item.product) * item.quantity;
-    }
-    return total;
-  }
+  int get totalAmount => items.fold(0, (total, line) => total + _getEffectivePrice(line.product) * line.quantity);
 
   int _getEffectivePrice(Product product) {
     if (product.isSale && product.salePrice != null) {
@@ -1177,266 +1126,205 @@ class UserDataManager with ChangeNotifier {
     return product.price;
   }
 
-  bool _isCouponApplicable(Coupon coupon, List<OrderItem> items, int subtotal) {
-    if (coupon.isUsed) return false;
-    if (subtotal < coupon.minOrderAmount) return false;
-    if (coupon.allowedCategories.isNotEmpty) {
-      final hasCategory = items.any(
-          (item) => coupon.allowedCategories.contains(item.product.category));
-      if (!hasCategory) return false;
+  String newOrderRequestId() {
+    final db = _db;
+    if (db == null) throw const CommerceException('주문 서버에 연결되지 않았습니다.');
+    return db.collection(FirestorePaths.orders).doc().id;
+  }
+
+  Future<({int totalAmount, int itemCount})> submitOrder({
+    required String requestId,
+    required List<CartItem> items,
+    required int expectedTotal,
+    required int mileageUsed,
+    required String? couponId,
+    required String addressId,
+    required String paymentId,
+  }) async {
+    final uid = userId;
+    if (uid == null) {
+      throw const CommerceException('로그인이 필요합니다.');
     }
-    if (coupon.allowedProductIds.isNotEmpty) {
-      final hasProduct = items.any(
-          (item) => coupon.allowedProductIds.contains(item.product.id));
-      if (!hasProduct) return false;
-    }
-    return true;
-  }
-
-  int _calculateCouponDiscount(Coupon? coupon, int subtotal, List<OrderItem> items) {
-    if (coupon == null) return 0;
-    if (!_isCouponApplicable(coupon, items, subtotal)) return 0;
-    return coupon.discountAmount;
-  }
-
-  int _calculateMileageUsage(int requested, int subtotalAfterCoupon) {
-    final maxUsable =
-        _mileage < subtotalAfterCoupon ? _mileage : subtotalAfterCoupon;
-    return requested > maxUsable ? maxUsable : requested;
-  }
-
-  void _decreaseStock(Product product, int quantity) {
-    final newStock = product.stock - quantity;
-    product.stock = newStock < 0 ? 0 : newStock;
-  }
-
-  Future<void> placeOrderFromCart(
-      {String? couponId,
-      int mileageUsed = 0,
-      int shippingFee = 0,
-      Address? address,
-      PaymentMethod? payment,
-      bool agreementAccepted = false}) async {
-    if (_cartWithQuantity.isEmpty) throw StateError('Cart is empty');
-
-    final items = _cartWithQuantity
-        .map((item) => OrderItem(
-              product: item.product,
-              option: item.option,
-              quantity: item.quantity,
-              unitPrice: _getEffectivePrice(item.product),
-            ))
-        .toList();
-
-    final subtotal = items.fold<int>(
-        0, (totalPrice, item) => totalPrice + item.unitPrice * item.quantity);
-    final coupon = couponId == null
-        ? null
-        : _coupons.firstWhere((c) => c.id == couponId,
-            orElse: () => _coupons.first);
-    final couponDiscount = _calculateCouponDiscount(coupon, subtotal, items);
-    final mileageToUse =
-        _calculateMileageUsage(mileageUsed, subtotal - couponDiscount);
-    final total = subtotal + shippingFee - couponDiscount - mileageToUse;
-
-    final createdOrder = Order(
-      id: DateTime.now().millisecondsSinceEpoch.toString(),
-      items: items,
-      totalAmount: total,
-      discountAmount: couponDiscount,
-      mileageUsed: mileageToUse,
-      couponTitle: couponDiscount > 0 ? coupon?.title : null,
-      addressSummary: address == null
-          ? '배송지 없음'
-          : '${address.recipient} | ${address.phone}\n${address.addressLine}',
-      paymentMethodLabel: payment?.label ?? '결제수단 없음',
-      paymentStatus: '결제완료',
-      agreementAccepted: agreementAccepted,
-      buyerId: _userId,
-      sellerId: _resolveOrderSellerId(items),
-      date: DateTime.now(),
-      status: '결제완료',
-      statusLogs: [
-        OrderStatusLog(
-            status: '결제완료', date: DateTime.now(), actor: '시스템'),
+    final intent = <String, dynamic>{
+      'items': [
+        for (final item in items)
+          {
+            'productId': item.product.id,
+            'option': item.option,
+            'quantity': item.quantity,
+            'unitPrice': _getEffectivePrice(item.product),
+          },
       ],
-    );
-    await _persistOrder(createdOrder, requireBackend: true);
-    for (final item in items) {
-      _decreaseStock(item.product, item.quantity);
-    }
-    _orders.add(createdOrder);
-
-    if (couponDiscount > 0) {
-      useCoupon(couponId);
-    }
-    if (mileageToUse > 0) {
-      _mileage -= mileageToUse;
-      _appendMileageLog(
-        title: '주문 사용',
-        delta: -mileageToUse,
-        description: createdOrder.id,
-        date: createdOrder.date,
-      );
-    }
-
-    _mileage += 500;
-    _appendMileageLog(
-      title: '주문 적립',
-      delta: 500,
-      description: createdOrder.id,
-      date: createdOrder.date,
-    );
-    clearCart();
-    _persist();
-    notifyListeners();
-  }
-
-  Future<void> placeSingleOrder(Product product,
-      {String? option,
-      int quantity = 1,
-      String? couponId,
-      int mileageUsed = 0,
-      int shippingFee = 0,
-      Address? address,
-      PaymentMethod? payment,
-      bool agreementAccepted = false}) async {
-    final items = [
-      OrderItem(
-        product: product,
-        option: option,
-        quantity: quantity,
-        unitPrice: _getEffectivePrice(product),
-      ),
-    ];
-
-    final subtotal = items.first.unitPrice * quantity;
-    final coupon = couponId == null
-        ? null
-        : _coupons.firstWhere((c) => c.id == couponId,
-            orElse: () => _coupons.first);
-    final couponDiscount = _calculateCouponDiscount(coupon, subtotal, items);
-    final mileageToUse =
-        _calculateMileageUsage(mileageUsed, subtotal - couponDiscount);
-    final total = subtotal + shippingFee - couponDiscount - mileageToUse;
-
-    final createdOrder = Order(
-      id: DateTime.now().millisecondsSinceEpoch.toString(),
-      items: items,
-      totalAmount: total,
-      discountAmount: couponDiscount,
-      mileageUsed: mileageToUse,
-      couponTitle: couponDiscount > 0 ? coupon?.title : null,
-      addressSummary: address == null
-          ? '배송지 없음'
-          : '${address.recipient} | ${address.phone}\n${address.addressLine}',
-      paymentMethodLabel: payment?.label ?? '결제수단 없음',
-      paymentStatus: '결제완료',
-      agreementAccepted: agreementAccepted,
-      buyerId: _userId,
-      sellerId: _resolveOrderSellerId(items),
-      date: DateTime.now(),
-      status: '결제완료',
-      statusLogs: [
-        OrderStatusLog(
-            status: '결제완료', date: DateTime.now(), actor: '시스템'),
-      ],
-    );
-    await _persistOrder(createdOrder, requireBackend: true);
-    _decreaseStock(product, quantity);
-    _orders.add(createdOrder);
-
-    if (couponDiscount > 0) {
-      useCoupon(couponId);
-    }
-    if (mileageToUse > 0) {
-      _mileage -= mileageToUse;
-      _appendMileageLog(
-        title: '주문 사용',
-        delta: -mileageToUse,
-        description: createdOrder.id,
-        date: createdOrder.date,
-      );
-    }
-
-    _mileage += 500;
-    _appendMileageLog(
-      title: '주문 적립',
-      delta: 500,
-      description: createdOrder.id,
-      date: createdOrder.date,
-    );
-    _persist();
-    notifyListeners();
-  }
-
-  static const List<String> _orderStatuses = [
-    '결제완료',
-    '배송준비',
-    '배송중',
-    '배송완료',
-    '취소요청',
-    '취소완료',
-  ];
-
-  void advanceOrderStatus(String orderId, {String actor = '관리자'}) {
-    final order = _orders.firstWhere((o) => o.id == orderId);
-    final currentIndex = _orderStatuses.indexOf(order.status);
-    if (currentIndex >= 0 && currentIndex < _orderStatuses.length - 1) {
-      final nextStatus = _orderStatuses[currentIndex + 1];
-      order.status = nextStatus;
-      order.statusLogs.add(
-          OrderStatusLog(status: nextStatus, date: DateTime.now(), actor: actor));
-      _persistOrder(order);
-      _persist();
-      notifyListeners();
-    }
-  }
-
-  void setOrderStatus(String orderId, String status, {String actor = '관리자'}) {
-    final order = _orders.firstWhere((o) => o.id == orderId);
-    if (order.status == '취소완료' || order.status == '배송완료') return;
-    if (!_isValidStatusTransition(order.status, status)) return;
-    if (order.status != status) {
-      order.status = status;
-      if (status == '배송중') {
-        order.shippedAt ??= DateTime.now();
-      }
-      if (status == '취소완료') {
-        order.canceledAt = DateTime.now();
-      }
-      order.statusLogs.add(
-          OrderStatusLog(status: status, date: DateTime.now(), actor: actor));
-      _persistOrder(order);
-      _persist();
-      notifyListeners();
-    }
-  }
-
-  bool canRequestCancellation(Order order) {
-    return order.status == '결제완료' || order.status == '배송준비';
-  }
-
-  bool canSellerShip(Order order) {
-    return order.status == '결제완료' || order.status == '배송준비';
-  }
-
-  bool canSellerCancel(Order order) {
-    return order.status != '배송완료' && order.status != '취소완료';
-  }
-
-  bool _isValidStatusTransition(String from, String to) {
-    if (from == to) return true;
-    const transitions = <String, List<String>>{
-      '결제완료': ['배송준비', '배송중', '취소요청', '취소완료'],
-      '배송준비': ['배송중', '취소완료'],
-      '배송중': ['배송완료'],
-      '취소요청': ['취소완료'],
-      '배송완료': [],
-      '취소완료': [],
+      'expectedTotal': expectedTotal,
+      'mileage': mileageUsed,
+      'couponId': couponId,
+      'addressId': addressId,
+      'paymentId': paymentId,
+      'agreementAccepted': true,
     };
-    final allowed = transitions[from] ?? const <String>[];
-    return allowed.contains(to);
+    return _sendPendingOrder(uid, intent: intent, requestId: requestId, purchased: {
+      for (final item in items)
+        if (item.lineId != null) item.lineId!: item.quantity,
+    });
+  }
+
+  final Set<String> _sendingCheckouts = {};
+
+  Future<bool> hasPendingCheckout() async {
+    final uid = userId;
+    if (uid == null) return false;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    return prefs.containsKey('oud.pending-checkout.$uid');
+  }
+
+  Future<({int totalAmount, int itemCount})> recoverCheckout() async {
+    final uid = userId;
+    if (uid == null) throw const CommerceException('로그인이 필요합니다.');
+    return _sendPendingOrder(uid);
+  }
+
+  Future<({int totalAmount, int itemCount})> _sendPendingOrder(
+    String uid, {Map<String, dynamic>? intent, String? requestId, Map<String, int>? purchased}
+  ) async {
+    if (!_sendingCheckouts.add(uid)) throw const CommerceException('이미 주문을 확인하고 있습니다.');
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      final key = 'oud.pending-checkout.$uid';
+      final saved = prefs.getString(key);
+      final Map<String, dynamic> payload;
+      Map<String, int> cartLines;
+      if (saved != null) {
+        final data = Map<String, dynamic>.from(jsonDecode(saved) as Map);
+        // Older pending orders stored only the callable payload.
+        payload = (data['payload'] as Map<String, dynamic>?) ?? data;
+        cartLines = (data['cartLines'] as Map?)?.cast<String, int>() ?? {};
+        final previousIntent = Map<String, dynamic>.of(payload)..remove('requestId');
+        if (intent != null && jsonEncode(previousIntent) != jsonEncode(intent)) {
+          throw const CommerceException('확인 중인 주문이 있습니다. 주문 내역에서 먼저 결과를 확인해 주세요.');
+        }
+      } else {
+        if (intent == null) throw const CommerceException('확인할 주문이 없습니다.');
+        payload = {...intent, 'requestId': requestId};
+        cartLines = purchased ?? {};
+        if (cartLines.isNotEmpty) await _cart.save(uid);
+        if (!await prefs.setString(key, jsonEncode({'payload': payload, 'cartLines': cartLines}))) {
+          throw const CommerceException('주문 요청을 이 기기에 저장하지 못했습니다.');
+        }
+      }
+
+      if (userId != uid) {
+        throw const CommerceException('주문을 시작한 계정으로 다시 로그인해 주세요.');
+      }
+      final Map<String, dynamic> result;
+      try {
+        result = await sendCheckout(uid, payload);
+      } on CommerceException catch (error) {
+        if (!error.retryable) await prefs.remove(key);
+        rethrow;
+      }
+      final receipt = (totalAmount: (result['totalAmount'] as num).toInt(),
+          itemCount: (result['itemCount'] as num).toInt());
+      if (cartLines.isNotEmpty) {
+        await _cart.settle(uid, result['orderId'] as String, cartLines);
+      }
+      await prefs.remove(key);
+      if (userId == uid) {
+        notifyListeners();
+        try {
+          await refreshCommerce();
+        } catch (_) {
+          // The order has committed; refresh is not part of the transaction.
+        }
+      }
+      return receipt;
+    } on CommerceException {
+      rethrow;
+    } catch (_) {
+      throw const CommerceException('주문 결과를 확인하지 못했습니다. 주문 내역에서 다시 확인해 주세요.', retryable: true);
+    } finally {
+      _sendingCheckouts.remove(uid);
+    }
+  }
+
+  @protected
+  Future<Map<String, dynamic>> sendCheckout(String uid, Map<String, dynamic> payload) async {
+    final auth = _auth;
+    if (auth?.currentUser?.uid != uid) {
+      throw const CommerceException('주문을 시작한 계정으로 다시 로그인해 주세요.', retryable: true);
+    }
+    return CommerceApi(auth!).call('createCommerceOrder', payload);
+  }
+
+  Future<void> refreshCommerce() async {
+    if (_userId != null) await _loadFromBackend();
+    await reloadProducts();
+  }
+
+  bool canRequestCancellation(Order order) =>
+      !isLegacyOrder(order) && (order.status == '결제완료' || order.status == '배송준비');
+
+  bool canSellerShip(Order order) => canRequestCancellation(order);
+
+  bool canSellerCancel(Order order) =>
+      canRequestCancellation(order) || order.status == '취소요청';
+
+  bool isProcessingOrder(String orderId) => _pendingOrders.contains(orderId);
+
+  final Set<String> _pendingOrders = {};
+
+  Future<void> changeOrder(
+    Order order,
+    String action, {
+    String? reason,
+    String? trackingNumber,
+    String? shippingMemo,
+  }) async {
+    final auth = _auth;
+    final uid = _userId;
+    if (auth == null || uid == null) throw const CommerceException('로그인이 필요합니다.');
+    if (!_pendingOrders.add(order.id)) {
+      throw const CommerceException('이미 처리 중인 주문입니다.');
+    }
+    notifyListeners();
+    try {
+      await CommerceApi(auth).call('transitionCommerceOrder', {
+        'orderId': order.id,
+        'expectedStatus': order.status,
+        'action': action,
+        if (reason != null) 'reason': reason,
+        if (trackingNumber != null) 'trackingNumber': trackingNumber,
+        if (shippingMemo != null) 'shippingMemo': shippingMemo,
+      });
+      if (_userId == uid) {
+        try {
+          await _loadOrdersFromCollection();
+          if (action == 'cancel') await reloadProducts();
+        } catch (_) {
+          throw const CommerceException('저장은 완료됐습니다. 주문 목록을 새로고침해 주세요.');
+        }
+      }
+    } finally {
+      _pendingOrders.remove(order.id);
+      notifyListeners();
+    }
+  }
+
+  Future<void> refreshOrders() async {
+    try {
+      if (_role == UserRole.user) {
+        await refreshCommerce();
+        if (_backendError != null) {
+          throw const CommerceException('주문을 다시 불러오지 못했습니다.');
+        }
+      } else {
+        await _loadOrdersFromCollection();
+      }
+    } catch (_) {
+      throw const CommerceException('주문을 다시 불러오지 못했습니다.');
+    }
+    notifyListeners();
   }
 
   String _notificationTitleByStatus(String status) {
@@ -1456,94 +1344,6 @@ class UserDataManager with ChangeNotifier {
       default:
         return '주문 상태가 변경되었습니다';
     }
-  }
-
-  Future<void> _saveOrderTransition(
-    Order order,
-    OrderStatusLog log,
-    Map<String, dynamic> fields,
-  ) async {
-    final db = _db;
-    if (db == null || _userId == null) {
-      throw StateError('Order backend unavailable');
-    }
-    final ref = db.collection(FirestorePaths.orders).doc(order.id);
-    final expectedStatus = order.status;
-    await db.runTransaction((transaction) async {
-      final snapshot = await transaction.get(ref);
-      if (snapshot.data()?['status'] != expectedStatus) {
-        throw StateError('Order status has changed');
-      }
-      transaction.update(ref, {
-        ...fields,
-        'status': log.status,
-        'statusLogs': FieldValue.arrayUnion([_orderLogToMap(log)]),
-        'updatedAt': FieldValue.serverTimestamp(),
-      });
-    });
-    _backendError = null;
-    order.status = log.status;
-    order.statusLogs.add(log);
-  }
-
-  Future<void> requestOrderCancellation(
-    String orderId, {
-    String? reason,
-    String actor = '구매자',
-  }) async {
-    final order = _orders.firstWhere((o) => o.id == orderId);
-    if (!canRequestCancellation(order)) throw StateError('Cannot request cancellation');
-
-    final normalizedReason = (reason ?? '').trim();
-    await _saveOrderTransition(
-      order,
-      OrderStatusLog(status: '취소요청', date: DateTime.now(), actor: actor),
-      {if (normalizedReason.isNotEmpty) 'cancelReason': normalizedReason},
-    );
-    if (normalizedReason.isNotEmpty) order.cancelReason = normalizedReason;
-    notifyListeners();
-  }
-
-  void markOrderShipped(
-    String orderId, {
-    required String trackingNumber,
-    String? shippingMemo,
-    String actor = '판매자',
-  }) {
-    final order = _orders.firstWhere((o) => o.id == orderId);
-    if (!canSellerShip(order)) return;
-    if (order.status == '취소요청' || order.status == '취소완료') return;
-    order.trackingNumber = trackingNumber.trim();
-    final memo = (shippingMemo ?? '').trim();
-    order.shippingMemo = memo.isEmpty ? null : memo;
-    order.shippedAt = DateTime.now();
-    order.status = '배송중';
-    order.statusLogs.add(
-      OrderStatusLog(status: '배송중', date: DateTime.now(), actor: actor),
-    );
-    _persistOrder(order);
-    _persist();
-    notifyListeners();
-  }
-
-  Future<void> markOrderCanceled(
-    String orderId, {
-    required String reason,
-    String actor = '판매자',
-  }) async {
-    final order = _orders.firstWhere((o) => o.id == orderId);
-    if (!canSellerCancel(order)) throw StateError('Cannot cancel order');
-    final normalizedReason = reason.trim();
-    final cancelReason = normalizedReason.isEmpty ? '판매자 취소 처리' : normalizedReason;
-    final canceledAt = DateTime.now();
-    await _saveOrderTransition(
-      order,
-      OrderStatusLog(status: '취소완료', date: canceledAt, actor: actor),
-      {'cancelReason': cancelReason, 'canceledAt': canceledAt.toIso8601String()},
-    );
-    order.cancelReason = cancelReason;
-    order.canceledAt = canceledAt;
-    notifyListeners();
   }
 
   final List<Review> _reviews = [];
@@ -1598,13 +1398,6 @@ class UserDataManager with ChangeNotifier {
     _reviews.add(createdReview);
     _upsertReview(createdReview);
 
-    _mileage += 100;
-    _appendMileageLog(
-      title: '리뷰 적립',
-      delta: 100,
-      description: productName,
-      date: createdReview.date,
-    );
     _reviewCount = _reviews.length;
     _persist();
     notifyListeners();
@@ -1629,63 +1422,75 @@ class UserDataManager with ChangeNotifier {
   }
 
   Future<void> _loadAddressesFromSubcollection() async {
-    if (!_firebaseReady || _db == null || _userId == null) return;
+    final uid = _userId;
+    if (!_firebaseReady || _db == null || uid == null) return;
     final snapshot = await _db!
         .collection(FirestorePaths.users)
-        .doc(_userId)
+        .doc(uid)
         .collection(FirestorePaths.addresses)
         .get();
+    if (_userId != uid) return;
     _addresses
       ..clear()
       ..addAll(snapshot.docs.map((doc) => _addressFromMap(doc.data())).toList());
   }
 
   Future<void> _loadPaymentMethodsFromSubcollection() async {
-    if (!_firebaseReady || _db == null || _userId == null) return;
+    final uid = _userId;
+    if (!_firebaseReady || _db == null || uid == null) return;
     final snapshot = await _db!
         .collection(FirestorePaths.users)
-        .doc(_userId)
+        .doc(uid)
         .collection(FirestorePaths.paymentMethods)
         .get();
+    if (_userId != uid) return;
     _paymentMethods
       ..clear()
       ..addAll(snapshot.docs.map((doc) => _paymentFromMap(doc.data())).toList());
   }
 
   Future<void> _loadReviewsFromSubcollection() async {
-    if (!_firebaseReady || _db == null || _userId == null) return;
+    final uid = _userId;
+    if (!_firebaseReady || _db == null || uid == null) return;
     final snapshot = await _db!
         .collection(FirestorePaths.users)
-        .doc(_userId)
+        .doc(uid)
         .collection(FirestorePaths.reviews)
         .get();
+    if (_userId != uid) return;
     _reviews
       ..clear()
       ..addAll(snapshot.docs.map((doc) => _reviewFromMap(doc.data())).toList());
   }
 
-  Future<bool> _loadCouponsFromSubcollection() async {
-    if (!_firebaseReady || _db == null || _userId == null) return false;
+  Future<void> _loadCouponsFromSubcollection() async {
+    final uid = _userId;
+    if (!_firebaseReady || _db == null || uid == null) return;
     final snapshot = await _db!
         .collection(FirestorePaths.users)
-        .doc(_userId)
+        .doc(uid)
         .collection(FirestorePaths.userCoupons)
         .get();
-    if (snapshot.docs.isEmpty) return false;
+    if (_userId != uid) return;
+    final coupons = {for (final coupon in _defaultCoupons()) coupon.id: coupon};
+    for (final doc in snapshot.docs) {
+      coupons[doc.id] = _couponFromMap(doc.data());
+    }
     _coupons
       ..clear()
-      ..addAll(snapshot.docs.map((doc) => _couponFromMap(doc.data())).toList());
-    return true;
+      ..addAll(coupons.values);
   }
 
   Future<void> _loadMileageLogsFromSubcollection() async {
-    if (!_firebaseReady || _db == null || _userId == null) return;
+    final uid = _userId;
+    if (!_firebaseReady || _db == null || uid == null) return;
     final snapshot = await _db!
         .collection(FirestorePaths.users)
-        .doc(_userId)
+        .doc(uid)
         .collection(FirestorePaths.mileageLogs)
         .orderBy('date', descending: true)
         .get();
+    if (_userId != uid) return;
     _mileageLogs
       ..clear()
       ..addAll(snapshot.docs.map((doc) => _mileageLogFromMap(doc.id, doc.data())).toList());
@@ -1792,59 +1597,8 @@ class UserDataManager with ChangeNotifier {
         .set(_couponToMap(coupon), SetOptions(merge: true));
   }
 
-  Future<void> _appendMileageLog({
-    required String title,
-    required int delta,
-    required String description,
-    DateTime? date,
-  }) async {
-    final log = MileageLog(
-      id: DateTime.now().microsecondsSinceEpoch.toString(),
-      title: title,
-      delta: delta,
-      date: date ?? DateTime.now(),
-      description: description,
-    );
-    _mileageLogs.insert(0, log);
-    if (!_firebaseReady || _db == null || _userId == null) return;
-    await _db!
-        .collection(FirestorePaths.users)
-        .doc(_userId)
-        .collection(FirestorePaths.mileageLogs)
-        .doc(log.id)
-        .set(_mileageLogToMap(log), SetOptions(merge: true));
-  }
-
-  Future<void> _syncUserSubcollectionsFromMemory() async {
-    if (!_firebaseReady || _db == null || _userId == null) return;
-    for (final address in _addresses) {
-      await _upsertAddress(address);
-    }
-    for (final payment in _paymentMethods) {
-      await _upsertPaymentMethod(payment);
-    }
-    for (final review in _reviews) {
-      await _upsertReview(review);
-    }
-    for (final coupon in _coupons) {
-      await _upsertCoupon(coupon);
-    }
-    for (final log in _mileageLogs) {
-      await _db!
-          .collection(FirestorePaths.users)
-          .doc(_userId)
-          .collection(FirestorePaths.mileageLogs)
-          .doc(log.id)
-          .set(_mileageLogToMap(log), SetOptions(merge: true));
-    }
-  }
 
   void _ensureCheckoutDefaults() {
-    if (_addresses.isEmpty) {
-      _addresses
-        ..clear()
-        ..addAll(_defaultAddresses());
-    }
     if (_paymentMethods.isEmpty) {
       _paymentMethods
         ..clear()
@@ -1865,12 +1619,20 @@ class UserDataManager with ChangeNotifier {
   }
 
   Future<void> _loadFromBackend() async {
-    if (!_firebaseReady || _userId == null) return;
+    final uid = _userId;
+    if (!_firebaseReady || uid == null) return;
     try {
-      final doc = await _db!.collection(FirestorePaths.users).doc(_userId).get();
+      final profile = _db!.collection(FirestorePaths.users).doc(uid);
+      var doc = await profile.get();
+      if (_userId != uid) return;
       if (!doc.exists) {
-        _backendError = null;
-        return;
+        await _db!.runTransaction((tx) async {
+          if (!(await tx.get(profile)).exists) {
+            tx.set(profile, {'userName': _userName, 'email': _userEmail, 'role': 'user'});
+          }
+        });
+        doc = await profile.get();
+        if (_userId != uid || !doc.exists) return;
       }
       final data = doc.data()!;
       _userName = data['userName'] ?? _userName;
@@ -1878,49 +1640,69 @@ class UserDataManager with ChangeNotifier {
       _profileBio = data['profileBio'] as String? ?? _profileBio;
       _profilePhone = data['profilePhone'] as String? ?? _profilePhone;
       _profileImageUrl = data['profileImageUrl'] as String? ?? _profileImageUrl;
-      _mileage = data['mileage'] ?? _mileage;
+      _mileage = (data['mileage'] as num?)?.toInt() ?? 1500;
       final roleStr = data['role'] as String? ?? 'user';
       _role = _roleFromString(roleStr);
 
       await _loadAddressesFromSubcollection();
+      if (_userId != uid) return;
       if (_addresses.isEmpty) {
         _addresses
           ..clear()
           ..addAll((data['addresses'] as List<dynamic>? ?? [])
               .map((e) => _addressFromMap(Map<String, dynamic>.from(e))));
+        for (final address in _addresses) {
+          if (_userId != uid) return;
+          await _upsertAddress(address);
+        }
       }
       await _loadPaymentMethodsFromSubcollection();
+      if (_userId != uid) return;
       if (_paymentMethods.isEmpty) {
         _paymentMethods
           ..clear()
           ..addAll((data['paymentMethods'] as List<dynamic>? ?? [])
               .map((e) => _paymentFromMap(Map<String, dynamic>.from(e))));
+        if (_paymentMethods.isEmpty) _paymentMethods.addAll(_defaultPaymentMethods());
+        for (final payment in _paymentMethods) {
+          if (_userId != uid) return;
+          await _upsertPaymentMethod(payment);
+        }
       }
       await _loadReviewsFromSubcollection();
+      if (_userId != uid) return;
       if (_reviews.isEmpty) {
         _reviews
           ..clear()
           ..addAll((data['reviews'] as List<dynamic>? ?? [])
               .map((e) => _reviewFromMap(Map<String, dynamic>.from(e))));
       }
-      final hasUserCoupons = await _loadCouponsFromSubcollection();
+      await _loadCouponsFromSubcollection();
+      if (_userId != uid) return;
       await _loadMileageLogsFromSubcollection();
+      if (_userId != uid) return;
       await _loadOrdersFromCollection();
+      if (_userId != uid) return;
 
-      if (_orders.isEmpty && (data['orders'] as List<dynamic>? ?? []).isNotEmpty) {
-        final legacyOrders = (data['orders'] as List<dynamic>)
-            .map((e) => _orderFromMap(Map<String, dynamic>.from(e)))
-            .toList();
-        await _migrateLegacyOrders(legacyOrders);
-        await _loadOrdersFromCollection();
+      _legacyOrders.clear();
+      final embeddedOrders = data['orders'];
+      if (_role == UserRole.user && embeddedOrders is List) {
+        for (final entry in embeddedOrders.whereType<Map>()) {
+          if (entry['buyerId'] != null && entry['buyerId'] != uid) continue;
+          try {
+            _legacyOrders.add(_orderFromMap(Map<String, dynamic>.from(entry)));
+          } catch (_) {
+            // An incomplete historical snapshot must not hide current orders.
+          }
+        }
       }
 
-      if (!hasUserCoupons) {
+      {
         final usedCoupons = (data['usedCoupons'] as List<dynamic>? ?? [])
             .map((e) => e.toString())
             .toSet();
         for (final c in _coupons) {
-          c.isUsed = usedCoupons.contains(c.id);
+          c.isUsed = c.isUsed || usedCoupons.contains(c.id);
         }
       }
       _selectedAddressId = (data['selectedAddressId'] as String?) ?? _selectedAddressId;
@@ -1932,7 +1714,6 @@ class UserDataManager with ChangeNotifier {
             .map((e) => '$e'));
       _ensureCheckoutDefaults();
       _reviewCount = _reviews.length;
-      await _syncUserSubcollectionsFromMemory();
       _backendError = null;
     } on FirebaseException catch (e) {
       _backendError = e.code;
@@ -1941,7 +1722,7 @@ class UserDataManager with ChangeNotifier {
     }
   }
 
-  Future<void> _persist() async {
+  Future<void> _persist({bool creating = false}) async {
     if (!_firebaseReady || _userId == null) return;
     final data = {
       'userName': _userName,
@@ -1949,9 +1730,8 @@ class UserDataManager with ChangeNotifier {
       'profileBio': _profileBio,
       'profilePhone': _profilePhone,
       'profileImageUrl': _profileImageUrl,
-      'mileage': _mileage,
       'reviewCount': _reviews.length,
-      'role': _roleToString(_role),
+      if (creating) 'role': 'user',
       'selectedAddressId': _selectedAddressId,
       'selectedPaymentId': _selectedPaymentId,
       'selectedCouponId': _selectedCouponId,
@@ -1971,8 +1751,11 @@ class UserDataManager with ChangeNotifier {
   }
 
   Future<List<AdminUserSummary>> loadUsersForAdmin() async {
-    if (!_firebaseReady || _db == null || !isAdmin) return [];
-    final snapshot = await _db!.collection(FirestorePaths.users).get();
+    if (!_firebaseReady || _db == null || !isAdmin) {
+      throw const CommerceException('관리자 권한이 필요합니다.');
+    }
+    final snapshot = await _db!.collection(FirestorePaths.users)
+        .get(const GetOptions(source: Source.server));
     final users = snapshot.docs.map((doc) {
       final data = doc.data();
       final role = _roleFromString(data['role'] as String?);
@@ -1991,11 +1774,11 @@ class UserDataManager with ChangeNotifier {
     required String targetUserId,
     required UserRole role,
   }) async {
-    if (!_firebaseReady || _db == null || !isAdmin) return;
-    await _db!.collection(FirestorePaths.users).doc(targetUserId).set(
-      {'role': _roleToString(role)},
-      SetOptions(merge: true),
-    );
+    if (!_firebaseReady || _db == null || !isAdmin) {
+      throw const CommerceException('관리자 권한이 필요합니다.');
+    }
+    await _db!.collection(FirestorePaths.users).doc(targetUserId)
+        .update({'role': _roleToString(role)});
   }
 
   Map<String, dynamic> _addressToMap(Address a) => {
@@ -2070,13 +1853,6 @@ class UserDataManager with ChangeNotifier {
         isUsed: m['isUsed'] as bool? ?? false,
       );
 
-  Map<String, dynamic> _mileageLogToMap(MileageLog log) => {
-        'title': log.title,
-        'delta': log.delta,
-        'date': log.date.toIso8601String(),
-        'description': log.description,
-      };
-
   MileageLog _mileageLogFromMap(String id, Map<String, dynamic> map) => MileageLog(
         id: id,
         title: map['title'] as String? ?? '마일리지',
@@ -2105,42 +1881,12 @@ class UserDataManager with ChangeNotifier {
     return null;
   }
 
-  Map<String, dynamic> _orderItemToMap(OrderItem i) => {
-        'product': _productToMap(i.product),
-        'option': i.option,
-        'quantity': i.quantity,
-        'unitPrice': i.unitPrice,
-      };
-
   OrderItem _orderItemFromMap(Map<String, dynamic> m) => OrderItem(
         product: _productFromMap(Map<String, dynamic>.from(m['product'])),
         option: m['option'],
         quantity: m['quantity'],
         unitPrice: m['unitPrice'],
       );
-
-  Map<String, dynamic> _orderToMap(Order o) => {
-        'id': o.id,
-        'items': o.items.map(_orderItemToMap).toList(),
-        'totalAmount': o.totalAmount,
-        'discountAmount': o.discountAmount,
-        'mileageUsed': o.mileageUsed,
-        'couponTitle': o.couponTitle,
-        'addressSummary': o.addressSummary,
-        'paymentMethodLabel': o.paymentMethodLabel,
-        'paymentStatus': o.paymentStatus,
-        'agreementAccepted': o.agreementAccepted,
-        'buyerId': o.buyerId,
-        'sellerId': o.sellerId,
-        'date': o.date.toIso8601String(),
-        'status': o.status,
-        'trackingNumber': o.trackingNumber,
-        'shippingMemo': o.shippingMemo,
-        'shippedAt': o.shippedAt?.toIso8601String(),
-        'cancelReason': o.cancelReason,
-        'canceledAt': o.canceledAt?.toIso8601String(),
-        'statusLogs': o.statusLogs.map(_orderLogToMap).toList(),
-      };
 
   Order _orderFromMap(Map<String, dynamic> m) => Order(
         id: m['id'],
@@ -2174,28 +1920,11 @@ class UserDataManager with ChangeNotifier {
             .toList(),
       );
 
-  Map<String, dynamic> _orderLogToMap(OrderStatusLog l) => {
-        'status': l.status,
-        'date': l.date.toIso8601String(),
-        'actor': l.actor,
-      };
-
   OrderStatusLog _orderLogFromMap(Map<String, dynamic> m) => OrderStatusLog(
         status: m['status'],
         date: DateTime.parse(m['date']),
         actor: m['actor'],
       );
-
-  Map<String, dynamic> _productToMap(Product p) => {
-        'id': p.id,
-        'title': p.title,
-        'subTitle': p.subTitle,
-        'price': p.price,
-        'image': p.image,
-        'category': p.category,
-        'salePrice': p.salePrice,
-        'sellerId': p.sellerId,
-      };
 
   Product _productFromMap(Map<String, dynamic> m) => Product(
         id: m['id'],

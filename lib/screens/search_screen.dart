@@ -1,10 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import '../models/product.dart';
 import '../widgets/product_card.dart';
 import '../models/user_data_manager.dart';
 
-// 검색 화면: 더미 상품 목록에서 제목 기준으로 필터링한다.
 class SearchScreen extends StatefulWidget {
   const SearchScreen({super.key});
 
@@ -13,31 +11,14 @@ class SearchScreen extends StatefulWidget {
 }
 
 class _SearchScreenState extends State<SearchScreen> {
-  // 검색어 저장 변수
   String _searchQuery = '';
-
-  // 검색 결과 리스트 (초기값은 빈 리스트)
-  List<Product> _searchResults = [];
-
-  void _updateSearchQuery(String newQuery) {
-    setState(() {
-      _searchQuery = newQuery;
-      if (_searchQuery.isEmpty) {
-        _searchResults = [];
-      } else {
-        // 상품 목록에서 제목(title)에 검색어가 포함된 것만 필터링
-        final products = context.read<UserDataManager>().products;
-        _searchResults = products
-            .where((product) => product.title
-                .toLowerCase()
-                .contains(_searchQuery.toLowerCase()))
-            .toList();
-      }
-    });
-  }
 
   @override
   Widget build(BuildContext context) {
+    final manager = context.watch<UserDataManager>();
+    final results = manager.products
+        .where((product) => product.title.toLowerCase().contains(_searchQuery))
+        .toList();
     return Scaffold(
       appBar: AppBar(
         // 검색창 UI
@@ -49,12 +30,12 @@ class _SearchScreenState extends State<SearchScreen> {
             hintStyle: TextStyle(color: Colors.grey),
           ),
           style: const TextStyle(fontSize: 18),
-          onChanged: _updateSearchQuery, // 글자 바뀔 때마다 검색 실행
+          onChanged: (value) => setState(() => _searchQuery = value.trim().toLowerCase()),
         ),
       ),
       body: _searchQuery.isEmpty
           ? const Center(child: Text('검색어를 입력해 주세요.'))
-          : _searchResults.isEmpty
+          : results.isEmpty
               ? const Center(child: Text('검색 결과가 없습니다.'))
               : GridView.builder(
                   padding: const EdgeInsets.all(16),
@@ -64,9 +45,9 @@ class _SearchScreenState extends State<SearchScreen> {
                     crossAxisSpacing: 15,
                     mainAxisSpacing: 15,
                   ),
-                  itemCount: _searchResults.length,
+                  itemCount: results.length,
                   itemBuilder: (context, index) =>
-                      ProductCard(product: _searchResults[index]),
+                      ProductCard(product: results[index]),
                 ),
     );
   }

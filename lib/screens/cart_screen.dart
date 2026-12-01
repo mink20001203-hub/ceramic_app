@@ -32,6 +32,7 @@ class CartScreen extends StatelessWidget {
         final shippingFee = subtotal >= 50000 ? 0 : 3000;
         final finalAmount = subtotal + shippingFee;
         final groupedBySeller = _groupBySeller(items);
+        final multipleSellers = groupedBySeller.length > 1;
         final soldOutCount = items.where((item) => item.product.stock == 0).length;
         final overStockCount = items.where((item) => item.quantity > item.product.stock).length;
         final hasCheckoutIssue = soldOutCount > 0 || overStockCount > 0;
@@ -61,12 +62,17 @@ class CartScreen extends StatelessWidget {
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
                 children: [
                   ...groupedBySeller.entries.map(
-                    (entry) => _sellerSection(entry.key, entry.value, manager, format),
+                    (entry) => _sellerSection(context, entry.value, manager, format, multipleSellers),
                   ),
                 ],
               ),
             ),
-            Container(
+            if (multipleSellers)
+              const Padding(
+                padding: EdgeInsets.all(12),
+                child: Text('배송비와 할인은 판매자별 주문에 적용됩니다.'),
+              )
+            else Container(
               width: double.infinity,
               padding: const EdgeInsets.fromLTRB(16, 18, 16, 14),
               decoration: const BoxDecoration(
@@ -153,10 +159,11 @@ class CartScreen extends StatelessWidget {
   }
 
   Widget _sellerSection(
-    String sellerId,
+    BuildContext context,
     List<CartItem> sellerItems,
     UserDataManager manager,
     NumberFormat format,
+    bool multipleSellers,
   ) {
     final sectionTotal = sellerItems.fold<int>(0, (sum, item) {
       final sale = item.product.isSale && item.product.salePrice != null;
@@ -173,9 +180,9 @@ class CartScreen extends StatelessWidget {
           children: [
             Row(
               children: [
-                Text(
-                  '판매자 $sellerId',
-                  style: const TextStyle(fontWeight: FontWeight.w800),
+                const Text(
+                  '판매자별 상품',
+                  style: TextStyle(fontWeight: FontWeight.w800),
                 ),
                 const Spacer(),
                 Text(
@@ -186,6 +193,19 @@ class CartScreen extends StatelessWidget {
             ),
             const SizedBox(height: 10),
             ...sellerItems.map((item) => _cartItemTile(item, manager, format)),
+            if (multipleSellers)
+              Align(
+                alignment: Alignment.centerRight,
+                child: OutlinedButton(
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => CheckoutScreen.cart(
+                      cartProductIds: sellerItems.map((item) => item.product.id).toSet(),
+                    )),
+                  ),
+                  child: const Text('이 판매자 상품 주문'),
+                ),
+              ),
           ],
         ),
       ),

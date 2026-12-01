@@ -68,7 +68,7 @@ class _DetailScreenState extends State<DetailScreen> {
                   const OudTag(label: '신상', bgColor: OudColors.sage, textColor: Color(0xFF32502E)),
                 if (product.isSale)
                   const OudTag(label: '할인', bgColor: OudColors.primarySoft, textColor: OudColors.primary),
-                const OudTag(label: '파손 재배송 보장'),
+                const OudTag(label: '데모 상품'),
               ],
             ),
             const SizedBox(height: 10),
@@ -79,7 +79,7 @@ class _DetailScreenState extends State<DetailScreen> {
             OudPriceText(price: unitPrice, original: sale ? product.price : null),
             const SizedBox(height: 6),
             Text(
-              soldOut ? '현재 품절 상품입니다. 재입고 알림 신청을 권장합니다.' : '재고 ${product.stock}개 · 오늘 출고 가능',
+              soldOut ? '현재 품절 상품입니다.' : '재고 ${product.stock}개',
               style: TextStyle(
                 color: soldOut ? OudColors.danger : OudColors.mutedText,
                 fontWeight: FontWeight.w600,
@@ -93,8 +93,6 @@ class _DetailScreenState extends State<DetailScreen> {
             _purchaseDecisionCard(product, sale, unitPrice, format),
             const SizedBox(height: 12),
             _sizeMaterialCard(),
-            const SizedBox(height: 12),
-            _reviewCard(),
             const SizedBox(height: 12),
             _relatedCard(manager),
           ],
@@ -300,28 +298,6 @@ class _DetailScreenState extends State<DetailScreen> {
     );
   }
 
-  Widget _reviewCard() {
-    return const OudSectionCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          OudSectionTitle(title: '리뷰 요약'),
-          SizedBox(height: 8),
-          Row(
-            children: [
-              Text('평점 4.8', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 22, color: OudColors.primary)),
-              SizedBox(width: 8),
-              Text('(최근 30일 후기 기준)', style: TextStyle(color: OudColors.mutedText)),
-            ],
-          ),
-          SizedBox(height: 8),
-          Text('• “색감이 사진과 거의 같아서 만족”', style: TextStyle(height: 1.4)),
-          Text('• “포장 상태가 꼼꼼해 파손 없이 도착”', style: TextStyle(height: 1.4)),
-          Text('• “일상 식탁에 잘 어울려 재구매 의사 있음”', style: TextStyle(height: 1.4)),
-        ],
-      ),
-    );
-  }
 
   Widget _relatedCard(UserDataManager manager) {
     final related = manager.products
@@ -383,12 +359,10 @@ class _TrustInfoCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          OudSectionTitle(title: '배송 · 교환/반품'),
+          OudSectionTitle(title: '데모 배송'),
           SizedBox(height: 10),
           Text('• 기본 배송비 3,000원 / 50,000원 이상 무료배송', style: TextStyle(height: 1.45)),
-          Text('• 평균 출고 1~2일, 도착 예상 2~4일', style: TextStyle(height: 1.45)),
-          Text('• 파손/오배송은 수령 후 7일 이내 무상 처리', style: TextStyle(height: 1.45)),
-          Text('• 단순 변심 교환/반품은 미사용 상태에서 신청 가능', style: TextStyle(height: 1.45)),
+          Text('• 주문과 배송 상태는 시연용이며 실제 배송·환불은 없습니다.', style: TextStyle(height: 1.45)),
         ],
       ),
     );

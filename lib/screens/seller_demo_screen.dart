@@ -3,9 +3,11 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../models/product.dart';
+import '../data/commerce_api.dart';
 import '../models/user_data_manager.dart';
 import '../theme/app_tokens.dart';
 import '../widgets/oud_components.dart';
+import 'order_refresh_button.dart';
 import 'seller_order_detail_screen.dart';
 
 class SellerDemoScreen extends StatefulWidget {
@@ -32,14 +34,6 @@ class _SellerDemoScreenState extends State<SellerDemoScreen>
   bool _isSale = false;
   bool _isSubmitting = false;
 
-  static const List<String> _statusOptions = [
-    '결제완료',
-    '배송준비',
-    '배송중',
-    '배송완료',
-    '취소요청',
-    '취소완료',
-  ];
 
   @override
   void initState() {
@@ -66,6 +60,7 @@ class _SellerDemoScreenState extends State<SellerDemoScreen>
     return Scaffold(
       appBar: AppBar(
         title: const Text('판매자 데모'),
+        actions: const [OrderRefreshButton()],
         bottom: TabBar(
           controller: _tabController,
           tabs: const [
@@ -333,49 +328,22 @@ class _SellerDemoScreenState extends State<SellerDemoScreen>
                     ),
                   ),
                 const SizedBox(height: 10),
-                DropdownButtonFormField<String>(
-                  initialValue: order.status,
-                  decoration: const InputDecoration(labelText: '주문 상태'),
-                  items: _statusOptions
-                      .map((status) =>
-                          DropdownMenuItem(value: status, child: Text(status)))
-                      .toList(),
-                  onChanged: (value) {
-                    if (value == null) return;
-                    context.read<UserDataManager>().setOrderStatus(
-                          order.id,
-                          value,
-                          actor: '판매자',
-                        );
-                  },
-                ),
+                OudTag(label: order.status),
                 const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: order.items
-                            .map((item) =>
-                                OudTag(label: '${item.product.title} x${item.quantity}'))
-                            .toList(),
-                      ),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: order.items.map((item) => OudTag(label: '${item.product.title} x${item.quantity}')).toList(),
+                ),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => SellerOrderDetailScreen(orderId: order.id)),
                     ),
-                    const SizedBox(width: 8),
-                    OutlinedButton(
-                      onPressed: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) =>
-                                SellerOrderDetailScreen(orderId: order.id),
-                          ),
-                        );
-                      },
-                      child: const Text('상세'),
-                    ),
-                  ],
+                    child: const Text('상세'),
+                  ),
                 ),
               ],
             ),
@@ -528,7 +496,8 @@ class _SellerDemoScreenState extends State<SellerDemoScreen>
                           .where((e) => e.isNotEmpty)
                           .toList();
 
-                      await manager.updateProductBySeller(
+                      try {
+                        await manager.updateProductBySeller(
                         product,
                         title: titleController.text.trim(),
                         subTitle: subtitleController.text.trim(),
@@ -540,7 +509,14 @@ class _SellerDemoScreenState extends State<SellerDemoScreen>
                         isSale: isSale,
                         salePrice: salePrice,
                         options: options,
-                      );
+                        );
+                      } catch (error) {
+                        if (!context.mounted) return;
+                        final message = error is CommerceException
+                            ? error.message : '상품을 저장하지 못했습니다.';
+                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+                        return;
+                      }
                       if (!context.mounted) return;
                       Navigator.pop(context, true);
                     },

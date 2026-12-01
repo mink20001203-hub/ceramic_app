@@ -260,21 +260,31 @@ class OudAmountRow extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
         children: [
-          Text(
-            label,
-            style: TextStyle(
-              color: labelColor,
-              fontWeight: emphasize ? FontWeight.w800 : FontWeight.w600,
-              fontSize: emphasize ? 20 : 14,
+          Expanded(
+            child: Text(
+              label,
+              style: TextStyle(
+                color: labelColor,
+                fontWeight: emphasize ? FontWeight.w800 : FontWeight.w600,
+                fontSize: emphasize ? 20 : 14,
+              ),
             ),
           ),
-          const Spacer(),
-          Text(
-            value,
-            style: TextStyle(
-              color: valueColor,
-              fontWeight: emphasize ? FontWeight.w900 : FontWeight.w700,
-              fontSize: emphasize ? (dark ? 28 : 34) : 18,
+          const SizedBox(width: 8),
+          Flexible(
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  value,
+                  style: TextStyle(
+                    color: valueColor,
+                    fontWeight: emphasize ? FontWeight.w900 : FontWeight.w700,
+                    fontSize: emphasize ? (dark ? 28 : 34) : 18,
+                  ),
+                ),
+              ),
             ),
           ),
         ],

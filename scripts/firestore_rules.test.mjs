@@ -33,6 +33,7 @@ test.before(async () => {
       role: 'seller',
     });
     await setDoc(doc(db, 'users/other_seller_uid'), { role: 'seller' });
+    await setDoc(doc(db, 'users/former_seller_uid'), { role: 'user' });
     await setDoc(doc(db, 'users/user_uid'), {
       userName: '구매자',
       email: 'user@ceramic.com',
@@ -54,6 +55,9 @@ test.before(async () => {
       paymentStatus: '결제완료',
       agreementAccepted: true,
       statusLogs: [],
+    });
+    await setDoc(doc(db, 'orders/former_seller_order'), {
+      buyerId: 'user_uid', sellerId: 'former_seller_uid', status: '결제완료',
     });
   });
 });
@@ -101,58 +105,32 @@ test('일반 사용자는 products 문서를 생성할 수 없다', async () => 
   );
 });
 
-test('구매자와 담당 판매자가 취소를 처리하고 구매자가 최종 상태를 다시 읽는다', async () => {
-  const userDb = testEnv.authenticatedContext('user_uid').firestore();
-  const sellerDb = testEnv.authenticatedContext('seller_uid').firestore();
-  const otherSellerDb = testEnv.authenticatedContext('other_seller_uid').firestore();
-  const orderPath = 'orders/cancellation_flow';
-  const buyerOrder = doc(userDb, orderPath);
-  await assertSucceeds(setDoc(buyerOrder, {
-    buyerId: 'user_uid',
-    sellerId: 'seller_uid',
-    status: '결제완료',
-    totalAmount: 10000,
-  }));
-  await assertFails(updateDoc(buyerOrder, { status: '취소요청', totalAmount: 0 }));
-  await assertFails(getDoc(doc(otherSellerDb, orderPath)));
-  await assertFails(updateDoc(doc(otherSellerDb, orderPath), { status: '취소완료' }));
-  await assertSucceeds(
-    updateDoc(buyerOrder, {
-      status: '취소요청',
-      cancelReason: '단순 변심',
-    }),
-  );
-  const sellerOrder = doc(sellerDb, orderPath);
-  const sellerOrders = await assertSucceeds(getDocs(
-    query(collection(sellerDb, 'orders'), where('sellerId', '==', 'seller_uid')),
+test('구매자와 담당 판매자만 주문을 읽고 클라이언트에서 변경할 수 없다', async () => {
+  const buyer = testEnv.authenticatedContext('user_uid').firestore();
+  const seller = testEnv.authenticatedContext('seller_uid').firestore();
+  const other = testEnv.authenticatedContext('other_seller_uid').firestore();
+  await assertSucceeds(getDoc(doc(buyer, 'orders/order_1')));
+  const visible = await assertSucceeds(getDocs(
+    query(collection(seller, 'orders'), where('sellerId', '==', 'seller_uid')),
   ));
-  assert.ok(sellerOrders.docs.some((order) => order.id === 'cancellation_flow'));
-  assert.equal((await assertSucceeds(getDoc(sellerOrder))).data().status, '취소요청');
-  await assertSucceeds(updateDoc(sellerOrder, { status: '취소완료' }));
-  const reloadedBuyerDb = testEnv.authenticatedContext('user_uid').firestore();
-  const reloadedOrder = doc(reloadedBuyerDb, orderPath);
-  assert.equal((await assertSucceeds(getDoc(reloadedOrder))).data().status, '취소완료');
-  await assertFails(updateDoc(reloadedOrder, { status: '취소요청' }));
+  assert.equal(visible.size, 1);
+  await assertFails(getDoc(doc(other, 'orders/order_1')));
+  const formerSeller = testEnv.authenticatedContext('former_seller_uid').firestore();
+  await assertFails(getDoc(doc(formerSeller, 'orders/former_seller_order')));
+  await assertFails(setDoc(doc(buyer, 'orders/direct'), { buyerId: 'user_uid' }));
+  await assertFails(updateDoc(doc(buyer, 'orders/order_1'), { status: '취소요청' }));
+  await assertFails(updateDoc(doc(seller, 'orders/order_1'), { status: '취소완료' }));
 });
 
-test('구매자는 본인 주문을 취소완료로 직접 업데이트할 수 없다', async () => {
-  const userDb = testEnv.authenticatedContext('user_uid').firestore();
-  await assertFails(
-    updateDoc(doc(userDb, 'orders/order_1'), {
-      status: '취소완료',
-    }),
-  );
-});
-
-test('판매자는 orders 컬렉션을 읽고 상태를 갱신할 수 있다', async () => {
-  const sellerDb = testEnv.authenticatedContext('seller_uid').firestore();
-  await assertSucceeds(getDoc(doc(sellerDb, 'orders/order_1')));
-  await assertSucceeds(
-    updateDoc(doc(sellerDb, 'orders/order_1'), {
-      status: '취소완료',
-      canceledAt: '2026-04-03T10:10:00.000Z',
-    }),
-  );
+test('구매자는 마일리지, 사용 쿠폰, 과거 주문 기록을 직접 변경할 수 없다', async () => {
+  const buyer = testEnv.authenticatedContext('user_uid').firestore();
+  await assertFails(updateDoc(doc(buyer, 'users/user_uid'), { mileage: 999999 }));
+  await assertFails(updateDoc(doc(buyer, 'users/user_uid'), { usedCoupons: [] }));
+  await assertFails(updateDoc(doc(buyer, 'users/user_uid'), { orders: [] }));
+  const coupon = doc(buyer, 'users/user_uid/coupons/WELCOME10');
+  await assertSucceeds(setDoc(coupon, { isUsed: false }));
+  await assertFails(updateDoc(coupon, { isUsed: true }));
+  await assertFails(setDoc(doc(buyer, 'users/user_uid/mileageLogs/manual'), { delta: 500 }));
 });
 
 test('비로그인 사용자는 users 문서를 읽을 수 없다', async () => {

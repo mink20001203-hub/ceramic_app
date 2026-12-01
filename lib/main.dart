@@ -1,9 +1,12 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:provider/provider.dart';
 
 import 'firebase_options.dart';
+import 'data/commerce_api.dart';
 import 'models/user_data_manager.dart';
 import 'screens/cart_screen.dart';
 import 'screens/category_screen.dart';
@@ -24,8 +27,19 @@ Future<void> main() async {
   var firebaseReady = false;
   try {
     await Firebase.initializeApp(
-      options: DefaultFirebaseOptions.currentPlatform,
+      options: useCommerceEmulators
+          ? const FirebaseOptions(
+              apiKey: 'demo-api-key',
+              appId: '1:1234567890:web:ceramic',
+              messagingSenderId: '1234567890',
+              projectId: 'demo-ceramic-app',
+            )
+          : DefaultFirebaseOptions.currentPlatform,
     );
+    if (useCommerceEmulators) {
+      FirebaseFirestore.instance.useFirestoreEmulator(commerceEmulatorHost, 8080);
+      await FirebaseAuth.instance.useAuthEmulator(commerceEmulatorHost, 9099);
+    }
     firebaseReady = true;
   } catch (_) {
     firebaseReady = false;

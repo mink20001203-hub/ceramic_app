@@ -1,15 +1,14 @@
 # OUD - Role-Based Ceramic Commerce App
 
-구매자, 판매자, 관리자 역할을 기반으로 상품 탐색, 주문, 리뷰, 마일리지, 운영 관리를 구현한 Flutter/Firebase 커머스 앱입니다.
+상품을 찜하고 주문한 뒤, 담당 판매자가 취소와 배송 상태를 처리하는 역할 기반 Flutter/Firebase 커머스 데모입니다.
 
-- Demo: https://mink20001203-hub.github.io/ceramic_app/
-- GitHub: https://github.com/mink20001203-hub/ceramic_app
+| 공개 데모 | 체험 순서 | 최신 로컬 시연 |
+| --- | --- | --- |
+| [GitHub Pages 열기](https://mink20001203-hub.github.io/ceramic_app/) | 검색에서 머그 선택 → 상품 상세 → 장바구니 담기 → 하단 **SHOP** | [구매자·판매자 시연 (71초, MP4)](docs/screenshots/oud-local-demo.mp4) |
 
-## 둘러보기
+공개 데모는 **상품 상세와 장바구니까지** 로그인 없이 확인했습니다. 최신 주문 서버는 아직 공개 배포되지 않았습니다. 영상은 로컬 테스트 계정으로 촬영했으며, **구매자 취소 요청 → 담당 판매자 처리 → 구매자 새로고침**을 같은 주문번호로 확인할 수 있습니다. 실제 결제·배송·환불은 진행되지 않습니다.
 
-- **찜한 상품**: 로그인 없이 홈 또는 상세에서 하트를 누른 뒤, 홈 상단의 하트 버튼에서 목록을 엽니다. 목록의 상품을 누르면 상세로 돌아갑니다. 찜은 같은 브라우저 또는 기기에 저장됩니다.
-- **역할별 주문 처리**: 구매자가 데모 주문을 만들고 주문 상세에서 취소를 요청합니다. 상품의 판매자 ID에 연결된 판매자 계정으로 취소를 처리한 뒤 구매자 주문 상세에서 상태를 다시 확인합니다. 실제 결제는 발생하지 않습니다.
-- 두 계정으로 진행한 화면 검증 결과는 [QA 체크리스트](docs/QA_CHECKLIST.md)에 기록했습니다.
+[중복 주문과 마지막 재고 검증 사례](docs/ORDER_CASE_STUDY.md) · [최신 주문 흐름 로컬 실행](docs/COMMERCE_RELEASE.md#로컬-검증) · [QA 기록](docs/QA_CHECKLIST.md)
 
 ## 빠른 문서 링크
 
@@ -36,7 +35,7 @@ OUD는 도자기 상품 커머스를 가정하고 만든 Flutter 기반 포트�
 - 장바구니, 주문 생성, 주문 완료
 - 주문 목록과 주문 상세 확인
 - 주문 상태에 따른 취소 요청
-- 쿠폰, 마일리지, 리뷰, 프로필 관리
+- 쿠폰, 마일리지, 프로필 관리
 - 주문/정책/쿠폰 관련 알림 확인
 
 ### 판매자
@@ -58,7 +57,7 @@ OUD는 도자기 상품 커머스를 가정하고 만든 Flutter 기반 포트�
 | --- | --- |
 | App | Flutter, Dart |
 | State | Provider |
-| Backend | Firebase Authentication, Cloud Firestore |
+| Backend | Firebase Authentication, Cloud Firestore, Cloud Functions (주문 개선 버전) |
 | Hosting | GitHub Pages |
 | Local Data | SharedPreferences, Hive |
 | QA/Test | Flutter analyze, Firestore rules test, Node.js audit scripts |
@@ -74,6 +73,8 @@ lib/
   screens/
   theme/
   widgets/
+functions/
+  orders.js   # 서버의 주문 금액, 재고, 상태 처리
 docs/
   PROJECT_OVERVIEW.md
   FEATURES.md
@@ -127,28 +128,36 @@ AI 제안은 그대로 사용하지 않고 실제 코드 확인, 정적 분석, 
 
 - 화면에서만 role을 구분하지 않고 Firestore rules까지 함께 설계했습니다.
 - 판매자 주문이 다른 판매자에게 노출되지 않도록 sellerId 기준 필터링과 감사 스크립트를 사용했습니다.
+- **마지막 재고에 두 주문이 동시에 들어오는 문제:** 서버가 가격과 재고를 다시 읽고, 주문과 재고·마일리지·쿠폰을 한 트랜잭션에 저장합니다. 재고 1개에 동시에 주문하는 테스트에서 한 건만 성공하고 재고가 0이 되는지 확인했습니다. 응답이 끊겼을 때는 같은 요청 ID로 결과를 확인합니다. [테스트 코드](scripts/commerce_orders.test.mjs)
+- **주문 버튼을 연속으로 누르는 문제:** 화면이 다시 그려지기 전에도 두 번째 입력을 막습니다. 서버에는 같은 요청 ID를 동시에 두 번 보내도 같은 주문 영수증이 반환되고, 주문 한 건과 재고 한 번만 변경되는지 확인했습니다. [연속 입력 검증 기록](docs/QA_CHECKLIST.md#주문-연속-클릭과-중복-요청)
 - Flutter UI overflow, 텍스트 잘림, 한글 인코딩 문제를 QA 항목으로 분리했습니다.
 - Windows 환경의 Flutter analyze 권한 문제를 트러블슈팅 문서로 정리했습니다.
 
 ## 9. 실행 방법
 
+최신 주문 기능은 **로컬 Firebase 에뮬레이터**로 실행합니다. Flutter SDK, Node.js 22, Java 21이 필요합니다.
+
 ```powershell
 flutter pub get
-flutter run -d chrome
+npm ci --prefix functions
+npm install --prefix scripts
+./scripts/node_modules/.bin/firebase.cmd emulators:start --project demo-ceramic-app --only auth,firestore,functions
 ```
 
-웹 빌드:
+다른 터미널에서:
 
 ```powershell
-flutter build web --release --base-href /ceramic_app/
+flutter run -d chrome --dart-define=OUD_USE_EMULATORS=true
 ```
 
-Firestore rules 테스트:
+구매자·판매자 테스트 계정 설정과 운영 배포 순서는 [실행 및 배포 가이드](docs/COMMERCE_RELEASE.md)를 참고합니다.
+
+테스트:
 
 ```powershell
-cd scripts
-npm install
-npm run test:rules
+flutter test
+npm --prefix scripts run test:rules
+npm --prefix scripts run test:callable
 ```
 
 ## 10. 보안 주의사항
@@ -160,33 +169,20 @@ npm run test:rules
 
 ## 11. 스크린샷
 
-OUD의 핵심 구매자 흐름은 Home → Detail → Checkout → Payment 순서로 구성했습니다. 상품을 탐색하고, 옵션과 수량을 선택한 뒤, 주문 정보와 최종 결제 금액을 확인할 수 있습니다.
+로컬 웹 빌드의 테스트 화면입니다.
 
-| Home | Detail |
+| 비로그인 찜 목록 | 구매자 취소 처리 이력 |
 | --- | --- |
-| ![OUD Home](docs/images/oud-home.png) | ![OUD Detail](docs/images/oud-detail.png) |
-| 상품 목록과 추천 상품 탐색 | 옵션/수량 선택 및 예상 합계 확인 |
+| <img src="docs/screenshots/local-wishlist.png" alt="로그인 없이 저장한 찜 목록" width="245"> | <img src="docs/screenshots/local-order-canceled.png" alt="구매자 취소 요청과 판매자 취소 완료 이력" width="245"> |
 
-| Checkout | Payment |
-| --- | --- |
-| ![OUD Checkout](docs/images/oud-checkout.png) | ![OUD Payment](docs/images/oud-payment.png) |
-| 배송지, 쿠폰, 마일리지, 결제수단 입력 | 배송비, 할인, 최종 결제 금액 확인 |
-
-**찜한 상품**
-
-![찜 목록에 저장된 오트 화이트 머그](docs/screenshots/wishlist.png)
-
-**구매자 주문 내역**
-
-![판매자가 처리한 QA 주문의 취소완료 상태](docs/screenshots/qa-order-canceled.png)
+[판매자 화면: 송장 등록 후 배송완료](docs/screenshots/local-seller-delivered.png)
 
 ## 12. 한계 및 개선 계획
 
 - 일부 코드/문서의 한글 인코딩 깨짐 정리 필요
-- 최신 스크린샷과 QA 결과 보강 필요
-- GitHub Pages 배포 산출물과 소스 브랜치 분리 필요
+- 최신 서버 함수·웹·Firestore 규칙을 운영 환경에 반영하고 공개 데모 재검증 필요
 - 실제 결제 PG 연동은 개선 예정
-- 리뷰/알림/운영 콘텐츠 기능의 E2E 검증 보강 필요
+- 리뷰 작성·수정·적립은 개선 예정입니다. 알림과 운영 콘텐츠는 추가 검증이 필요합니다.
 
 ## 13. 포트폴리오 포인트
 

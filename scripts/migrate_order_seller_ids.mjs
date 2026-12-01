@@ -1,67 +1,77 @@
-﻿#!/usr/bin/env node
+import { pathToFileURL } from 'node:url';
 import admin from 'firebase-admin';
 
-const PROJECT_ID = process.env.GOOGLE_CLOUD_PROJECT || process.env.GCLOUD_PROJECT || 'ceramic-app-aadcb';
+const aliases = new Map([
+  ['seller_demo', 'seller@ceramic.com'],
+  ['seller_uid', 'seller@ceramic.com'],
+  ['seller_uid_2', 'seller2@ceramic.com'],
+]);
 
-async function buildProductSellerMap(db) {
-  const snapshot = await db.collection('products').get();
-  const map = new Map();
-  for (const doc of snapshot.docs) {
-    const data = doc.data();
-    const sellerId = typeof data.sellerId === 'string' ? data.sellerId.trim() : '';
-    if (sellerId) map.set(doc.id, sellerId);
+export function ownershipChange(data, kind, mapping, valid, productOwners) {
+  const owner = data.sellerId;
+  if (valid.has(owner)) return { result: 'unchanged' };
+  const target = mapping.get(owner);
+  if (!target || !valid.has(target)) return { result: 'unresolved' };
+  if (kind === 'orders') {
+    if (data.commerceVersion || !Array.isArray(data.items) || !data.items.length ||
+        !data.items.every((item) => {
+          const product = item?.product;
+          const itemOwner = product?.sellerId;
+          return productOwners.get(product?.id) === target &&
+            (!itemOwner || (valid.has(itemOwner) ? itemOwner : mapping.get(itemOwner)) === target);
+        })) return { result: 'unresolved' };
   }
-  return map;
-}
-
-function resolveSellerId(orderData, productSellerMap) {
-  const items = Array.isArray(orderData.items) ? orderData.items : [];
-  for (const item of items) {
-    const product = item?.product ?? {};
-    const embeddedSellerId = typeof product.sellerId === 'string' ? product.sellerId.trim() : '';
-    if (embeddedSellerId.length > 0) return embeddedSellerId;
-
-    const productId = typeof product.id === 'string' ? product.id : '';
-    if (productId && productSellerMap.has(productId)) {
-      return productSellerMap.get(productId);
-    }
-  }
-  return orderData.sellerId || 'seller_demo';
+  return { result: 'planned', target };
 }
 
 async function main() {
-  if (!admin.apps.length) {
-    admin.initializeApp({
-      credential: admin.credential.applicationDefault(),
-      projectId: PROJECT_ID,
-    });
+  const [flag, projectId, mode, ...extra] = process.argv.slice(2);
+  if (flag !== '--project' || !/^[a-z][a-z0-9-]{5,29}$/.test(projectId ?? '') ||
+      (mode && mode !== '--apply-products') || extra.length) {
+    throw new Error('Usage: node migrate_order_seller_ids.mjs --project PROJECT_ID [--apply-products]');
+  }
+  const app = admin.initializeApp({ credential: admin.credential.applicationDefault(), projectId });
+  const db = app.firestore();
+  const valid = new Set((await db.collection('users').where('role', 'in', ['seller', 'admin']).get())
+    .docs.map((doc) => doc.id));
+  const mapping = new Map();
+  for (const [alias, email] of aliases) {
+    try {
+      const account = await app.auth().getUserByEmail(email);
+      if (!account.disabled && valid.has(account.uid)) mapping.set(alias, account.uid);
+    } catch (error) {
+      if (error.code !== 'auth/user-not-found') throw error;
+    }
   }
 
-  const db = admin.firestore();
-  const productSellerMap = await buildProductSellerMap(db);
-  const snapshot = await db.collection('orders').get();
-
-  let updated = 0;
-  for (const doc of snapshot.docs) {
-    const data = doc.data();
-    const nextSellerId = resolveSellerId(data, productSellerMap);
-    if ((data.sellerId || '') === nextSellerId) continue;
-
-    await doc.ref.set(
-      {
-        sellerId: nextSellerId,
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      },
-      { merge: true },
-    );
-    updated += 1;
-    console.log(`[migrate] ${doc.id} -> ${nextSellerId}`);
+  const productOwners = new Map();
+  const plans = [];
+  const counts = {};
+  for (const kind of ['products', 'orders']) {
+    counts[kind] = { unchanged: 0, unresolved: 0, planned: 0 };
+    const snapshot = await db.collection(kind).get();
+    for (const doc of snapshot.docs) {
+      const data = doc.data();
+      const { result, target } = ownershipChange(data, kind, mapping, valid, productOwners);
+      counts[kind][result]++;
+      if (kind === 'products' && result !== 'unresolved') productOwners.set(doc.id, target ?? data.sellerId);
+      if (target && kind === 'products') plans.push({ doc, target });
+    }
   }
-
-  console.log(`[migrate] scanned=${snapshot.size}, updated=${updated}`);
+  console.log(JSON.stringify({ projectId, mode: mode ?? 'dry-run', counts }, null, 2));
+  if (!mode || !plans.length) return;
+  if (plans.length > 400) throw new Error('More than 400 changes; review and split the migration first.');
+  const batch = db.batch();
+  for (const { doc, target } of plans) {
+    batch.update(doc.ref, { sellerId: target }, { lastUpdateTime: doc.updateTime });
+  }
+  await batch.commit();
+  console.log('Applied %d ownership changes.', plans.length);
 }
 
-main().catch((error) => {
-  console.error('[migrate] failed:', error.message);
-  process.exitCode = 1;
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((error) => {
+    console.error('[migrate] failed:', error.message);
+    process.exitCode = 1;
+  });
+}

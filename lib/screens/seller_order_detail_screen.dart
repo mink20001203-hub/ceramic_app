@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
+import '../data/commerce_api.dart';
 import '../models/user_data_manager.dart';
+import 'order_refresh_button.dart';
 import '../theme/app_tokens.dart';
 import '../widgets/oud_components.dart';
 
@@ -21,14 +23,15 @@ class _SellerOrderDetailScreenState extends State<SellerOrderDetailScreen> {
   final _cancelReasonController = TextEditingController();
   bool _controllersInitialized = false;
 
-  static const List<String> _statusOptions = [
-    '결제완료',
-    '배송준비',
-    '배송중',
-    '배송완료',
-    '취소요청',
-    '취소완료',
-  ];
+  Future<void> _run(Future<void> Function() action, String success) async {
+    var message = success;
+    try {
+      await action();
+    } on CommerceException catch (error) {
+      message = error.message;
+    }
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
 
   @override
   void dispose() {
@@ -52,14 +55,21 @@ class _SellerOrderDetailScreenState extends State<SellerOrderDetailScreen> {
 
     return Consumer<UserDataManager>(
       builder: (context, manager, _) {
-        final order = manager.orders.firstWhere((o) => o.id == widget.orderId);
+        final order = manager.orders.where((o) => o.id == widget.orderId).firstOrNull;
+        if (order == null) {
+          return Scaffold(
+            appBar: AppBar(title: const Text('주문 상세 관리'), actions: const [OrderRefreshButton()]),
+            body: const Center(child: Text('주문을 찾을 수 없습니다.')),
+          );
+        }
+        final busy = manager.isProcessingOrder(order.id);
         _initControllers(order);
 
         final canShip = manager.canSellerShip(order);
         final canCancel = manager.canSellerCancel(order);
 
         return Scaffold(
-          appBar: AppBar(title: const Text('주문 상세 관리')),
+          appBar: AppBar(title: const Text('주문 상세 관리'), actions: const [OrderRefreshButton()]),
           body: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
             children: [
@@ -79,22 +89,17 @@ class _SellerOrderDetailScreenState extends State<SellerOrderDetailScreen> {
                       style: const TextStyle(color: OudColors.mutedText),
                     ),
                     const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
-                      initialValue: order.status,
-                      decoration: const InputDecoration(labelText: '주문 상태'),
-                      items: _statusOptions
-                          .map(
-                            (status) => DropdownMenuItem<String>(
-                              value: status,
-                              child: Text(status),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: (value) {
-                        if (value == null) return;
-                        manager.setOrderStatus(order.id, value, actor: '판매자');
-                      },
-                    ),
+                    OudTag(label: order.status),
+                    if (order.status == '결제완료')
+                      OutlinedButton(
+                        onPressed: busy ? null : () => _run(() => manager.changeOrder(order, 'prepare'), '배송준비 처리했습니다.'),
+                        child: const Text('배송준비 처리'),
+                      ),
+                    if (order.status == '배송중')
+                      OutlinedButton(
+                        onPressed: busy ? null : () => _run(() => manager.changeOrder(order, 'deliver'), '배송완료 처리했습니다.'),
+                        child: const Text('배송완료 처리'),
+                      ),
                   ],
                 ),
               ),
@@ -125,7 +130,7 @@ class _SellerOrderDetailScreenState extends State<SellerOrderDetailScreen> {
                     SizedBox(
                       width: double.infinity,
                       child: ElevatedButton(
-                        onPressed: !canShip
+                        onPressed: !canShip || busy
                             ? null
                             : () {
                                 final tracking = _trackingController.text.trim();
@@ -135,15 +140,9 @@ class _SellerOrderDetailScreenState extends State<SellerOrderDetailScreen> {
                                   );
                                   return;
                                 }
-                                manager.markOrderShipped(
-                                  order.id,
-                                  trackingNumber: tracking,
-                                  shippingMemo: _shippingMemoController.text,
-                                  actor: '판매자',
-                                );
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(content: Text('발송 처리했습니다.')),
-                                );
+                                _run(() => manager.changeOrder(
+                                  order, 'ship', trackingNumber: tracking, shippingMemo: _shippingMemoController.text,
+                                ), '발송 처리했습니다.');
                               },
                         child: const Text('발송 처리'),
                       ),
@@ -193,23 +192,7 @@ class _SellerOrderDetailScreenState extends State<SellerOrderDetailScreen> {
                     SizedBox(
                       width: double.infinity,
                       child: OutlinedButton(
-                        onPressed: !canCancel
-                            ? null
-                            : () async {
-                                var message = '취소완료 처리했습니다.';
-                                try {
-                                  await manager.markOrderCanceled(
-                                    order.id,
-                                    reason: _cancelReasonController.text,
-                                  );
-                                } catch (_) {
-                                  message = '취소 처리를 저장하지 못했습니다. 주문 상태를 확인해 주세요.';
-                                }
-                                if (!context.mounted) return;
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(content: Text(message)),
-                                );
-                              },
+                        onPressed: !canCancel || busy ? null : () => _confirmCancel(manager, order),
                         child: const Text('취소완료 처리'),
                       ),
                     ),
@@ -341,6 +324,22 @@ class _SellerOrderDetailScreenState extends State<SellerOrderDetailScreen> {
         );
       },
     );
+  }
+
+  Future<void> _confirmCancel(UserDataManager manager, Order order) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('주문을 취소할까요?'),
+        content: const Text('취소가 완료되면 주문 상태를 되돌릴 수 없습니다.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('닫기')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('취소 확정')),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    await _run(() => manager.changeOrder(order, 'cancel', reason: _cancelReasonController.text), '취소완료 처리했습니다.');
   }
 
   Widget _statusGuidanceCard(String status) {

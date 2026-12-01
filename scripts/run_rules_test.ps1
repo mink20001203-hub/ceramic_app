@@ -19,3 +19,4 @@ Write-Host "[rules-test] JAVA_HOME=$env:JAVA_HOME"
 Write-Host "[rules-test] Running npm run test:rules"
 
 npm run test:rules
+exit $LASTEXITCODE

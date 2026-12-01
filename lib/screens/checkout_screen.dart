@@ -1,7 +1,10 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
+import '../data/commerce_api.dart';
 import '../models/product.dart';
 import '../models/user_data_manager.dart';
 import '../theme/app_tokens.dart';
@@ -16,15 +19,16 @@ class CheckoutScreen extends StatefulWidget {
   final Product? product;
   final String? selectedOption;
   final int quantity;
+  final Set<String>? cartProductIds;
 
   const CheckoutScreen.single({
     super.key,
     required this.product,
     this.selectedOption,
     this.quantity = 1,
-  }) : mode = CheckoutMode.single;
+  }) : mode = CheckoutMode.single, cartProductIds = null;
 
-  const CheckoutScreen.cart({super.key})
+  const CheckoutScreen.cart({super.key, this.cartProductIds})
       : mode = CheckoutMode.cart,
         product = null,
         selectedOption = null,
@@ -38,11 +42,13 @@ class _CheckoutItem {
   final Product product;
   final String? option;
   final int quantity;
+  final String? lineId;
 
   _CheckoutItem({
     required this.product,
     required this.quantity,
     required this.option,
+    this.lineId,
   });
 }
 
@@ -53,25 +59,29 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   int _mileageToUse = 0;
   bool _agreed = false;
   bool _submitting = false;
+  Future<({int totalAmount, int itemCount})> Function()? _retryOrder;
 
   @override
   Widget build(BuildContext context) {
     final manager = context.watch<UserDataManager>();
     final format = NumberFormat('#,###', 'ko_KR');
 
+    final catalog = {for (final product in manager.products) product.id: product};
     final items = widget.mode == CheckoutMode.cart
         ? manager.items
+            .where((item) => widget.cartProductIds?.contains(item.product.id) ?? true)
             .map(
               (item) => _CheckoutItem(
-                product: item.product,
+                product: catalog[item.product.id] ?? item.product,
                 quantity: item.quantity,
                 option: item.option,
+                lineId: item.lineId,
               ),
             )
             .toList()
         : <_CheckoutItem>[
             _CheckoutItem(
-              product: widget.product!,
+              product: catalog[widget.product!.id] ?? widget.product!,
               quantity: widget.quantity,
               option: widget.selectedOption,
             ),
@@ -87,8 +97,15 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       );
     }
 
-    _addressId ??= manager.selectedAddress?.id;
-    _paymentId ??= manager.selectedPayment?.id;
+    if (!manager.addresses.any((a) => a.id == _addressId)) {
+      _addressId = manager.selectedAddress?.id;
+    }
+    if (!manager.paymentMethods.any((p) => p.id == _paymentId)) {
+      _paymentId = manager.selectedPayment?.id;
+    }
+    if (!manager.coupons.any((c) => c.id == _couponId && !c.isUsed)) {
+      _couponId = null;
+    }
     final hasAddresses = manager.addresses.isNotEmpty;
     final hasPayments = manager.paymentMethods.isNotEmpty;
 
@@ -110,25 +127,28 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
 
     final couponApplicable = selectedCoupon != null &&
         !selectedCoupon.isUsed &&
-        subtotal >= selectedCoupon.minOrderAmount;
-    final couponDiscount = couponApplicable ? selectedCoupon.discountAmount : 0;
+        subtotal >= selectedCoupon.minOrderAmount &&
+        (selectedCoupon.allowedCategories.isEmpty ||
+            items.any((item) => selectedCoupon!.allowedCategories.contains(item.product.category))) &&
+        (selectedCoupon.allowedProductIds.isEmpty ||
+            items.any((item) => selectedCoupon!.allowedProductIds.contains(item.product.id)));
+    final couponDiscount = couponApplicable ? math.min(selectedCoupon.discountAmount, subtotal) : 0;
     final shippingFee = subtotal >= 50000 ? 0 : 3000;
-    final maxMileage = manager.mileage < (subtotal + shippingFee - couponDiscount)
-        ? manager.mileage
-        : (subtotal + shippingFee - couponDiscount);
+    final maxMileage = math.max(0, math.min(manager.mileage, subtotal + shippingFee - couponDiscount));
     if (_mileageToUse > maxMileage) _mileageToUse = maxMileage;
     final finalAmount = subtotal + shippingFee - couponDiscount - _mileageToUse;
-    final estimatedDelivery = DateFormat('M/d(EEE)', 'ko_KR').format(
-      DateTime.now().add(const Duration(days: 3)),
-    );
-
-    return Scaffold(
+    final mixedSellers = items.map((line) => line.product.sellerId).toSet().length > 1;
+    return PopScope(
+      canPop: !_submitting,
+      child: Scaffold(
       appBar: AppBar(
         title: const Text('결제'),
         centerTitle: true,
       ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 168),
+      body: IgnorePointer(
+        ignoring: _submitting || _retryOrder != null,
+        child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -138,28 +158,25 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
             ),
             const SizedBox(height: 4),
             const Text(
-              '배송/쿠폰/결제 정보를 확인하고 안전하게 주문하세요.',
+              '데모 주문입니다. 실제 결제나 배송은 진행되지 않습니다. 실제 개인정보를 입력하지 마세요.',
               style: TextStyle(color: OudColors.mutedText),
             ),
             const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                const OudTag(label: '50,000원 이상 무료배송'),
-                OudTag(label: '예상 도착 $estimatedDelivery'),
-                const OudTag(label: '파손 시 재배송 지원'),
-              ],
-            ),
+            const OudTag(label: '데모 배송비 · 50,000원 이상 무료'),
             if (!hasAddresses || !hasPayments) ...[
               const SizedBox(height: 10),
               _warnBanner(
-                !hasAddresses && !hasPayments
-                    ? '배송지와 결제수단 정보가 모두 비어 있습니다. 마이페이지에서 정보를 먼저 등록해 주세요.'
-                    : !hasAddresses
-                        ? '등록된 배송지가 없습니다. 마이페이지에서 배송지를 추가해 주세요.'
-                        : '등록된 결제수단이 없습니다. 마이페이지에서 결제수단을 추가해 주세요.',
+                !hasAddresses ? '아래에서 테스트 배송지를 추가해 주세요.'
+                    : '데모 결제 수단을 불러오지 못했습니다. 다시 로그인해 주세요.',
               ),
+            ],
+            if (mixedSellers) ...[
+              const SizedBox(height: 10),
+              _warnBanner('판매자별로 주문해 주세요. 장바구니에서 판매자별 주문을 선택할 수 있습니다.'),
+            ],
+            if (_retryOrder != null && !_submitting) ...[
+              const SizedBox(height: 10),
+              _warnBanner('주문 결과를 아직 확인하지 못했습니다. 아래 버튼으로 같은 주문을 다시 확인해 주세요.'),
             ],
             if (manager.backendError != null) ...[
               const SizedBox(height: 10),
@@ -239,6 +256,8 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   DropdownButtonFormField<String>(
+                    key: ValueKey(_addressId),
+                    isExpanded: true,
                     initialValue: hasAddresses ? _addressId : null,
                     decoration: const InputDecoration(
                       labelText: '배송지 선택',
@@ -249,11 +268,16 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                         .map(
                           (address) => DropdownMenuItem<String>(
                             value: address.id,
-                            child: Text('${address.recipient} | ${address.addressLine}'),
+                            child: Text('${address.recipient} | ${address.addressLine}', overflow: TextOverflow.ellipsis),
                           ),
                         )
                         .toList(),
                     onChanged: hasAddresses ? (value) => setState(() => _addressId = value) : null,
+                  ),
+                  TextButton.icon(
+                    onPressed: manager.isLoggedIn && !hasAddresses ? () => _addAddress(manager) : null,
+                    icon: const Icon(Icons.add),
+                    label: const Text('테스트 배송지 추가'),
                   ),
                   const SizedBox(height: 8),
                   const Text(
@@ -270,6 +294,8 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   DropdownButtonFormField<String?>(
+                    key: ValueKey(_couponId),
+                    isExpanded: true,
                     initialValue: _couponId,
                     decoration: const InputDecoration(
                       labelText: '쿠폰 적용',
@@ -295,7 +321,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                         ? '쿠폰 조건: 최소 주문금액 충족 시 자동 반영'
                         : couponApplicable
                             ? '쿠폰 적용 가능: 할인 금액이 결제금액에 반영됩니다.'
-                            : '쿠폰 미적용: 최소 주문금액 ${format.format(selectedCoupon.minOrderAmount)}원 필요',
+                            : '쿠폰 미적용: 최소 금액 또는 대상 상품 조건을 확인해 주세요.',
                     style: TextStyle(
                       fontSize: 12,
                       color: couponApplicable || selectedCoupon == null ? OudColors.mutedText : OudColors.danger,
@@ -350,7 +376,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                 value: _agreed,
                 onChanged: (value) => setState(() => _agreed = value ?? false),
                 title: const Text(
-                  '주문 정보, 환불 정책, 배송 지연 가능성 안내를 확인하고 결제에 동의합니다.',
+                  '주문 정보를 확인했으며, 실제 결제·배송·환불이 없는 데모 주문에 동의합니다.',
                   style: TextStyle(fontSize: 13.5, height: 1.35),
                 ),
                 controlAffinity: ListTileControlAffinity.leading,
@@ -388,8 +414,9 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
             ),
           ],
         ),
+        ),
       ),
-      bottomSheet: SafeArea(
+      bottomNavigationBar: SafeArea(
         top: false,
         child: Container(
           width: double.infinity,
@@ -399,93 +426,80 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
               ? OudTapScale(
                   child: ElevatedButton(
                     style: ElevatedButton.styleFrom(minimumSize: const Size.fromHeight(56)),
-                    onPressed: _submitting
+                    onPressed: _submitting || manager.isSeller || (mixedSellers && _retryOrder == null)
                         ? null
                         : () async {
-                            if (_addressId == null || _paymentId == null) {
-                              _toast('배송지와 결제 수단을 선택해 주세요.');
-                              return;
-                            }
-                            if (!_agreed) {
-                              _toast('주문 동의 체크가 필요합니다.');
-                              return;
-                            }
-
-                            final soldOut = items.any((line) => line.product.stock == 0);
-                            if (soldOut) {
-                              _toast('품절 상품이 포함되어 결제를 진행할 수 없습니다.');
-                              return;
-                            }
-
-                            final overStock = items.any((line) => line.quantity > line.product.stock);
-                            if (overStock) {
-                              _toast('재고 수량을 초과한 상품이 있습니다. 수량을 조정해 주세요.');
-                              return;
-                            }
-
-                            final addresses = manager.addresses;
-                            final payments = manager.paymentMethods;
-                            if (addresses.isEmpty || payments.isEmpty) {
-                              _toast('배송지 또는 결제수단 정보가 없습니다.');
-                              return;
-                            }
-
-                            setState(() => _submitting = true);
-                            try {
-                              final address = addresses.firstWhere(
-                                (item) => item.id == _addressId,
-                                orElse: () => addresses.first,
-                              );
-                              final payment = payments.firstWhere(
-                                (item) => item.id == _paymentId,
-                                orElse: () => payments.first,
-                              );
-
-                              if (widget.mode == CheckoutMode.cart) {
-                                await manager.placeOrderFromCart(
-                                  couponId: couponDiscount > 0 ? _couponId : null,
-                                  mileageUsed: _mileageToUse,
-                                  shippingFee: shippingFee,
-                                  address: address,
-                                  payment: payment,
-                                  agreementAccepted: true,
-                                );
-                              } else {
-                                await manager.placeSingleOrder(
-                                  widget.product!,
-                                  option: widget.selectedOption,
-                                  quantity: widget.quantity,
-                                  couponId: couponDiscount > 0 ? _couponId : null,
-                                  mileageUsed: _mileageToUse,
-                                  shippingFee: shippingFee,
-                                  address: address,
-                                  payment: payment,
-                                  agreementAccepted: true,
-                                );
-                                manager.removeFromCart(
-                                  widget.product!,
-                                  option: widget.selectedOption,
-                                );
+                            if (_submitting) return;
+                            if (_retryOrder == null) {
+                              if (!hasAddresses || !hasPayments || !_agreed) {
+                                _toast('배송지, 결제 수단, 주문 동의를 확인해 주세요.');
+                                return;
                               }
-
-                              if (!context.mounted) return;
-                              await Navigator.pushReplacement(
+                              final quantities = <String, int>{};
+                              for (final line in items) {
+                                final id = line.product.id;
+                                quantities[id] = (quantities[id] ?? 0) + line.quantity;
+                              }
+                              if (items.any((line) => quantities[line.product.id]! > line.product.stock)) {
+                                _toast('재고가 부족합니다. 장바구니에서 수량을 조정해 주세요.');
+                                return;
+                              }
+                              try {
+                                final requestId = manager.newOrderRequestId();
+                                final addressId = _addressId!;
+                                final paymentId = _paymentId!;
+                                final couponId = couponApplicable ? _couponId : null;
+                                final mileageUsed = _mileageToUse;
+                                final uid = manager.userId;
+                                _retryOrder = () {
+                                  if (manager.userId != uid) {
+                                    throw const CommerceException('주문을 시작한 계정으로 다시 로그인해 주세요.');
+                                  }
+                                  return manager.submitOrder(
+                                    requestId: requestId,
+                                    items: items.map((line) => CartItem(
+                                      product: line.product, option: line.option, quantity: line.quantity, lineId: line.lineId,
+                                    )).toList(),
+                                    expectedTotal: finalAmount,
+                                    mileageUsed: mileageUsed,
+                                    couponId: couponId,
+                                    addressId: addressId,
+                                    paymentId: paymentId,
+                                  );
+                                };
+                              } on CommerceException catch (error) {
+                                _toast(error.message);
+                                return;
+                              }
+                            }
+                            setState(() => _submitting = true);
+                            final uid = manager.userId;
+                            try {
+                              final receipt = await _retryOrder!();
+                              if (!context.mounted || manager.userId != uid) return;
+                              _retryOrder = null;
+                              Navigator.pushReplacement(
                                 context,
                                 MaterialPageRoute(
                                   builder: (_) => OrderCompleteScreen(
-                                    finalAmount: finalAmount,
-                                    itemCount: items.fold<int>(0, (count, item) => count + item.quantity),
+                                    finalAmount: receipt.totalAmount,
+                                    itemCount: receipt.itemCount,
                                   ),
                                 ),
                               );
-                            } catch (_) {
+                            } on CommerceException catch (error) {
                               if (!mounted) return;
-                              _toast('결제 처리 중 오류가 발생했습니다. 네트워크 상태를 확인 후 다시 시도해 주세요.');
+                              _toast(error.message);
+                              if (!error.retryable) {
+                                _retryOrder = null;
+                                await manager.refreshCommerce();
+                              }
                             } finally {
                               if (mounted) setState(() => _submitting = false);
                             }
                           },
-                    child: Text(_submitting ? '처리 중...' : '결제하기'),
+                    child: Text(manager.isSeller ? '구매자 계정으로 주문해 주세요'
+                        : _submitting ? '처리 중...' : _retryOrder != null ? '주문 결과 다시 확인' : '데모 주문하기'),
                   ),
                 )
               : OutlinedButton(
@@ -495,13 +509,37 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                       context,
                       MaterialPageRoute(builder: (_) => const LoginScreen()),
                     );
+                    if (!mounted || !manager.isLoggedIn) return;
+                    if (widget.mode == CheckoutMode.cart) {
+                      await manager.transferGuestCart(items.map((line) => line.product.id).toSet());
+                    }
                     if (mounted) setState(() {});
                   },
-                  child: const Text('로그인 후 결제하기'),
+                  child: Text(widget.mode == CheckoutMode.cart ? '로그인하고 이 장바구니로 주문' : '로그인 후 주문하기'),
                 ),
         ),
       ),
+      ),
     );
+  }
+
+  Future<void> _addAddress(UserDataManager manager) async {
+    setState(() => _submitting = true);
+    try {
+      final address = Address(
+        id: 'oud-demo-address',
+        label: '테스트 배송지',
+        recipient: 'OUD 테스트',
+        addressLine: 'OUD 데모 배송지 (실제 배송 없음)',
+        phone: '010-0000-0000',
+      );
+      await manager.addAddress(address);
+      if (mounted) setState(() => _addressId = address.id);
+    } catch (_) {
+      if (mounted) _toast('테스트 배송지를 저장하지 못했습니다.');
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
   }
 
   Widget _warnBanner(String message) {

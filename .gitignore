@@ -87,6 +87,7 @@ docs/stitch_/
 
 # Local dependencies / generated files
 scripts/node_modules/
+functions/node_modules/
 scripts/package-lock.json
 tools/
 

@@ -2,13 +2,35 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
+import '../data/commerce_api.dart';
 import '../models/user_data_manager.dart';
 import '../theme/app_tokens.dart';
 import '../widgets/oud_components.dart';
 import 'order_detail_screen.dart';
+import 'order_refresh_button.dart';
 
-class UserOrderListScreen extends StatelessWidget {
+class UserOrderListScreen extends StatefulWidget {
   const UserOrderListScreen({super.key});
+
+  @override
+  State<UserOrderListScreen> createState() => _UserOrderListScreenState();
+}
+
+class _UserOrderListScreenState extends State<UserOrderListScreen> {
+  bool _recovering = false;
+
+  Future<void> _recover(UserDataManager manager) async {
+    setState(() => _recovering = true);
+    var message = '데모 주문이 확인되었습니다.';
+    try {
+      await manager.recoverCheckout();
+    } on CommerceException catch (error) {
+      message = error.message;
+    }
+    if (!mounted) return;
+    setState(() => _recovering = false);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -20,6 +42,22 @@ class UserOrderListScreen extends StatelessWidget {
       appBar: AppBar(
         title: const Text('주문 및 배송 조회'),
         centerTitle: true,
+        actions: const [OrderRefreshButton()],
+      ),
+      bottomNavigationBar: FutureBuilder<bool>(
+        future: manager.hasPendingCheckout(),
+        builder: (_, snapshot) {
+          if (snapshot.data != true && !_recovering) return const SizedBox.shrink();
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: FilledButton(
+                onPressed: _recovering ? null : () => _recover(manager),
+                child: Text(_recovering ? '확인 중...' : '이전 데모 주문 다시 요청'),
+              ),
+            ),
+          );
+        },
       ),
       body: OudFadeSwitcher(
         child: orders.isEmpty
@@ -37,7 +75,7 @@ class UserOrderListScreen extends StatelessWidget {
                   const SizedBox(height: 10),
                   ...orders.map((order) {
                     final dateLabel = DateFormat('yyyy.MM.dd HH:mm').format(order.date);
-                    final canCancel = order.status == '결제완료' || order.status == '배송준비';
+                    final canCancel = manager.canRequestCancellation(order);
                     return Padding(
                       padding: const EdgeInsets.only(bottom: 10),
                       child: InkWell(
@@ -57,6 +95,8 @@ class UserOrderListScreen extends StatelessWidget {
                                   Expanded(
                                     child: Text(
                                       '주문번호 ${order.id}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
                                       style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
                                     ),
                                   ),
@@ -67,7 +107,7 @@ class UserOrderListScreen extends StatelessWidget {
                               Text(dateLabel, style: const TextStyle(color: OudColors.mutedText)),
                               const SizedBox(height: 8),
                               Text(
-                                order.items.first.product.title,
+                                order.items.firstOrNull?.product.title ?? '상품 정보 없음',
                                 style: const TextStyle(fontWeight: FontWeight.w700),
                               ),
                               if (order.items.length > 1)
@@ -77,7 +117,9 @@ class UserOrderListScreen extends StatelessWidget {
                                 ),
                               const SizedBox(height: 6),
                               Text(
-                                canCancel
+                                manager.isLegacyOrder(order)
+                                    ? '이전 주문 기록 · 조회만 가능'
+                                    : canCancel
                                     ? '취소 가능 상태입니다. 상세에서 즉시 취소요청할 수 있습니다.'
                                     : '배송 단계에서는 취소가 제한될 수 있습니다. 상세 로그를 확인해 주세요.',
                                 style: TextStyle(
@@ -153,7 +195,7 @@ class _OrderConfidenceBanner extends StatelessWidget {
           SizedBox(width: 8),
           Expanded(
             child: Text(
-              '주문 상태, 취소 가능 여부, 배송/환불 안내는 주문 상세 화면에서 확인할 수 있습니다.',
+              '데모 주문입니다. 실제 결제·배송·환불은 진행되지 않습니다.',
               style: TextStyle(fontSize: 12.5, color: Color(0xFF6A4A35), height: 1.35),
             ),
           ),

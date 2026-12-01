@@ -13,10 +13,6 @@ class CouponListScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final manager = context.watch<UserDataManager>();
     final coupons = manager.coupons;
-    final pendingReviews = manager.purchasedProducts
-        .where((product) => !manager.hasReview(product.id))
-        .take(3)
-        .toList();
 
     return Scaffold(
       appBar: AppBar(title: const Text('OUD')),
@@ -25,32 +21,12 @@ class CouponListScreen extends StatelessWidget {
         children: [
           const Text('마이베네핏', style: OudTypography.headingXl),
           const Text(
-            '내 쿠폰과 작성 가능한 리뷰를 확인해 보세요.',
+            '보유한 데모 쿠폰',
             style: TextStyle(color: OudColors.mutedText),
           ),
           const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: OudSectionCard(
-                  child: _metric(
-                    'AVAILABLE COUPONS',
-                    '${manager.availableCouponCount}장',
-                    const Color(0xFFC56D5A),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: OudSectionCard(
-                  child: _metric(
-                    'PENDING REVIEWS',
-                    '${pendingReviews.length}건',
-                    const Color(0xFF5A7A3E),
-                  ),
-                ),
-              ),
-            ],
+          OudSectionCard(
+            child: _metric('사용 가능 쿠폰', '${manager.availableCouponCount}장', OudColors.primary),
           ),
           const SizedBox(height: 16),
           OudSectionTitle(
@@ -92,112 +68,46 @@ class CouponListScreen extends StatelessWidget {
                     children: coupons.map((coupon) => _couponTile(coupon, context)).toList(),
                   ),
           ),
-          const SizedBox(height: 12),
-          const OudSectionTitle(title: '작성 가능한 리뷰'),
-          const SizedBox(height: 8),
-          OudFadeSwitcher(
-            child: pendingReviews.isEmpty
-                ? const SizedBox(
-                    key: ValueKey('review-empty'),
-                    height: 120,
-                    child: OudEmptyState(
-                      title: '작성 가능한 리뷰가 없습니다',
-                      subtitle: '구매 후 리뷰를 작성하면 마일리지가 적립됩니다.',
-                      icon: Icons.rate_review_outlined,
-                    ),
-                  )
-                : Column(
-                    key: const ValueKey('review-list'),
-                    children: pendingReviews
-                        .map(
-                          (product) => Padding(
-                            padding: const EdgeInsets.only(bottom: 8),
-                            child: OudSectionCard(
-                              child: Row(
-                                children: [
-                                  ClipRRect(
-                                    borderRadius: OudRadii.sm,
-                                    child: SizedBox(
-                                      width: 64,
-                                      height: 64,
-                                      child: product.image == null
-                                          ? Container(color: OudColors.surface)
-                                          : Image.asset(
-                                              product.image!,
-                                              fit: BoxFit.cover,
-                                              errorBuilder: (_, __, ___) =>
-                                                  Container(color: OudColors.surface),
-                                            ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        const Text(
-                                          'HANDMADE',
-                                          style: TextStyle(
-                                            color: OudColors.mutedText,
-                                            fontWeight: FontWeight.w700,
-                                            fontSize: 11,
-                                          ),
-                                        ),
-                                        Text(product.title,
-                                            style: const TextStyle(fontWeight: FontWeight.w700)),
-                                        const Text(
-                                          '리뷰 작성 시 500P 적립',
-                                          style: TextStyle(color: OudColors.mutedText),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  const OudTag(
-                                    label: 'Write Review',
-                                    bgColor: OudColors.sage,
-                                    textColor: Color(0xFF32502E),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        )
-                        .toList(),
-                  ),
-          ),
         ],
       ),
     );
   }
 
   void _showCouponRegisterDialog(BuildContext context) {
-    final controller = TextEditingController();
-    showDialog<void>(
+    var code = '';
+    showDialog<String>(
       context: context,
-      builder: (_) => AlertDialog(
+      builder: (dialogContext) => AlertDialog(
         title: const Text('쿠폰 등록'),
         content: TextField(
-          controller: controller,
+          onChanged: (value) => code = value,
           decoration: const InputDecoration(
             hintText: '쿠폰 코드를 입력해 주세요 (예: WELCOME10)',
           ),
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: () => Navigator.pop(dialogContext),
             child: const Text('닫기'),
           ),
           ElevatedButton(
-            onPressed: () {
-              final message = context.read<UserDataManager>().redeemCouponCode(controller.text);
-              Navigator.pop(context);
-              ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
-            },
+            onPressed: () => Navigator.pop(dialogContext, code),
             child: const Text('등록'),
           ),
         ],
       ),
-    );
+    ).then((value) async {
+      if (value == null || !context.mounted) return;
+      var message = '쿠폰을 저장하지 못했습니다. 다시 시도해 주세요.';
+      try {
+        message = await context.read<UserDataManager>().redeemCouponCode(value);
+      } catch (_) {
+        // The registration result is only shown after the write completes.
+      }
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+      }
+    });
   }
 
   Widget _metric(String title, String value, Color color) {
