@@ -4,7 +4,7 @@
 
 | 공개 데모 | 체험 순서 | 최신 로컬 시연 |
 | --- | --- | --- |
-| [GitHub Pages 열기](https://mink20001203-hub.github.io/ceramic_app/) | 검색에서 머그 선택 → 상품 상세 → 장바구니 담기 → 하단 **SHOP** | [구매자·판매자 시연 (71초, MP4)](docs/screenshots/oud-local-demo.mp4) |
+| [GitHub Pages 열기](https://mink20001203-hub.github.io/ceramic_app/) | 검색에서 머그 선택 → 상품 상세 → 장바구니 담기 → 하단 **SHOP** | [구매자·판매자 시연 (71초, MP4)](https://raw.githubusercontent.com/mink20001203-hub/ceramic_app/main/docs/screenshots/oud-local-demo.mp4) |
 
 공개 데모는 **상품 상세와 장바구니까지** 로그인 없이 확인했습니다. 최신 주문 서버는 아직 공개 배포되지 않았습니다. 영상은 로컬 테스트 계정으로 촬영했으며, **구매자 취소 요청 → 담당 판매자 처리 → 구매자 새로고침**을 같은 주문번호로 확인할 수 있습니다. 실제 결제·배송·환불은 진행되지 않습니다.
 

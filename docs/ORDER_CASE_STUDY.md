@@ -23,4 +23,4 @@
 
 [QA 기록](QA_CHECKLIST.md#주문-연속-클릭과-중복-요청) · [화면 위젯 테스트](../test/commerce_flow_test.dart) · [동일 요청 서버 테스트](../scripts/commerce_callable.test.mjs) · [마지막 재고 테스트](../scripts/commerce_orders.test.mjs)
 
-**시연 범위:** [공개 데모](https://mink20001203-hub.github.io/ceramic_app/)는 상품 탐색과 장바구니까지 확인했습니다. [71초 영상](screenshots/oud-local-demo.mp4)은 로컬 테스트 계정으로 진행한 구매자 취소 요청과 담당 판매자 처리 과정을 보여주며, 위 중복·재고 수치의 근거는 테스트 로그입니다. 최신 주문 서버의 운영 배포는 이 작업에 포함되지 않았습니다.
+**시연 범위:** [공개 데모](https://mink20001203-hub.github.io/ceramic_app/)는 상품 탐색과 장바구니까지 확인했습니다. [71초 영상](https://raw.githubusercontent.com/mink20001203-hub/ceramic_app/main/docs/screenshots/oud-local-demo.mp4)은 로컬 테스트 계정으로 진행한 구매자 취소 요청과 담당 판매자 처리 과정을 보여주며, 위 중복·재고 수치의 근거는 테스트 로그입니다. 최신 주문 서버의 운영 배포는 이 작업에 포함되지 않았습니다.
